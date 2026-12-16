@@ -106,6 +106,16 @@ class WatchdogService:
             iface = net_cfg.get("cellular_interface", "usb0")
             threshold = int(cfg.get("fail_threshold", 3))
 
+            # If no cellular modem is attached/detected on hardware mode, skip aggressive ping/reset spam
+            if self.modem.mode == "hardware":
+                probe = await self.modem.transport.send_at("AT", timeout=1.0)
+                if not probe.ok:
+                    self.total_checks += 1
+                    self.last_check_at = datetime.now(timezone.utc).isoformat()
+                    self.last_check_ok = False
+                    self.last_action = "MODEM_OFFLINE"
+                    return self.get_status()
+
             ok = False
             used_target = targets[0]
             rtt: float | None = None

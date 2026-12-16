@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from dataclasses import dataclass
 from typing import Protocol
@@ -20,6 +21,14 @@ KNOWN_MODEM_VIDS: dict[int, str] = {
     0x12D1: "Huawei",
     0x1199: "Sierra Wireless",
     0x05C6: "Qualcomm",
+}
+
+# USB-to-serial bridges (e.g. IRIV PiControl onboard RS485 Dual_Serial) that must NOT be auto-probed as modems
+NON_MODEM_VIDS: set[int] = {
+    0x1A86,  # QinHeng (CH340/CH341/USB Dual_Serial on IRIV PiControl)
+    0x0403,  # FTDI
+    0x10C4,  # Silicon Labs CP210x
+    0x067B,  # Prolific PL2303
 }
 
 TERMINATORS = ("OK", "ERROR")
@@ -55,7 +64,8 @@ def scan_serial_ports() -> list[dict[str, str | int | None]]:
         return []
     discovered: list[dict[str, str | int | None]] = []
     for p in list_ports.comports():
-        vendor = KNOWN_MODEM_VIDS.get(p.vid or 0)
+        vid_int = p.vid or 0
+        vendor = KNOWN_MODEM_VIDS.get(vid_int)
         discovered.append(
             {
                 "device": p.device,
@@ -65,10 +75,10 @@ def scan_serial_ports() -> list[dict[str, str | int | None]]:
                 "pid": f"{p.pid:04x}" if p.pid else None,
                 "interface": p.interface or "",
                 "is_known_modem": 1 if vendor else 0,
+                "is_non_modem_bridge": 1 if vid_int in NON_MODEM_VIDS else 0,
             }
         )
 
-    # Prioritize known modem ports; on Quectel Linux ttyUSB2/ttyUSB3 are AT ports
     def _sort_key(item: dict[str, str | int | None]) -> tuple[int, int, str]:
         dev = str(item["device"])
         known_rank = 0 if item["is_known_modem"] else 1
@@ -83,15 +93,39 @@ def scan_serial_ports() -> list[dict[str, str | int | None]]:
 class SerialATTransport:
     """Exclusive async-locked pyserial transport for sending AT commands safely."""
 
-    def __init__(self, port: str = "auto", baudrate: int = 115200) -> None:
+    def __init__(self, port: str = "auto", baudrate: int = 115200, probe_cooldown_s: float = 5.0) -> None:
         self._configured_port = port
         self.port_name: str = port
         self.baudrate: int = baudrate
+        self._probe_cooldown_s = probe_cooldown_s
+        self._last_probe_fail_at: float = 0.0
+        self._last_probe_error: str = ""
         self._lock = asyncio.Lock()
         self._ser: serial.Serial | None = None  # type: ignore[name-defined]
 
     def is_connected(self) -> bool:
         return self._ser is not None and bool(self._ser.is_open)
+
+    def _select_auto_candidates(self) -> list[str]:
+        scanned = scan_serial_ports()
+        candidates: list[str] = []
+
+        # 1. Known cellular modem VIDs first (Quectel, SIMCom, Huawei, Sierra, Qualcomm)
+        for p in scanned:
+            if p.get("is_known_modem"):
+                candidates.append(str(p["device"]))
+
+        # 2. Fallback to existing /dev/ttyUSB* ports that are NOT known USB-to-RS485 bridges
+        if not candidates:
+            for p in scanned:
+                dev = str(p["device"])
+                if not p.get("is_non_modem_bridge") and "ttyUSB" in dev:
+                    candidates.append(dev)
+            for fallback in ("/dev/ttyUSB2", "/dev/ttyUSB3"):
+                if fallback not in candidates and os.path.exists(fallback):
+                    candidates.append(fallback)
+
+        return candidates
 
     def _open_sync(self) -> None:
         if serial is None:
@@ -99,15 +133,23 @@ class SerialATTransport:
         if self._ser is not None and self._ser.is_open:
             return
 
-        candidates: list[str]
+        # Fast-fail within probe cooldown so UI/status polls never hang when no modem is attached
+        if self._last_probe_fail_at > 0 and (time.monotonic() - self._last_probe_fail_at) < self._probe_cooldown_s:
+            raise RuntimeError(self._last_probe_error or "No cellular modem detected")
+
         if self._configured_port and self._configured_port.lower() != "auto":
+            if not os.path.exists(self._configured_port) and self._configured_port.startswith("/dev/"):
+                self._last_probe_fail_at = time.monotonic()
+                self._last_probe_error = f"Configured serial port {self._configured_port} does not exist"
+                raise RuntimeError(self._last_probe_error)
             candidates = [self._configured_port]
         else:
-            scanned = scan_serial_ports()
-            candidates = [str(p["device"]) for p in scanned]
-            for fallback in ("/dev/ttyUSB2", "/dev/ttyUSB3", "/dev/ttyACM0"):
-                if fallback not in candidates:
-                    candidates.append(fallback)
+            candidates = self._select_auto_candidates()
+
+        if not candidates:
+            self._last_probe_fail_at = time.monotonic()
+            self._last_probe_error = "No cellular modem USB serial port detected (/dev/ttyUSB*)"
+            raise RuntimeError(self._last_probe_error)
 
         last_err: Exception | None = None
         for dev in candidates:
@@ -116,20 +158,20 @@ class SerialATTransport:
                 ser = serial.Serial(
                     port=dev,
                     baudrate=self.baudrate,
-                    timeout=0.3,
-                    write_timeout=2.0,
+                    timeout=0.2,
+                    write_timeout=1.0,
                     rtscts=False,
                     dsrdtr=False,
                 )
                 ser.reset_input_buffer()
                 ser.reset_output_buffer()
-                # Quick AT probe
                 ser.write(b"ATE0\r\n")
                 ser.flush()
-                ok = self._wait_probe_ok(ser, timeout=1.5)
-                if ok:
+                if self._wait_probe_ok(ser, timeout=0.6):
                     self._ser = ser
                     self.port_name = dev
+                    self._last_probe_fail_at = 0.0
+                    self._last_probe_error = ""
                     return
                 ser.close()
             except Exception as exc:
@@ -140,10 +182,12 @@ class SerialATTransport:
                     except Exception:
                         pass
 
-        raise RuntimeError(f"Unable to detect responding AT modem port ({last_err or 'no ports responded'})")
+        self._last_probe_fail_at = time.monotonic()
+        self._last_probe_error = f"Unable to detect responding AT modem port ({last_err or 'no ports responded'})"
+        raise RuntimeError(self._last_probe_error)
 
     @staticmethod
-    def _wait_probe_ok(ser: serial.Serial, timeout: float = 1.5) -> bool:  # type: ignore[name-defined]
+    def _wait_probe_ok(ser: serial.Serial, timeout: float = 0.6) -> bool:  # type: ignore[name-defined]
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             raw = ser.readline()
@@ -192,7 +236,6 @@ class SerialATTransport:
                 if not decoded:
                     continue
                 raw_chunks.append(decoded)
-                # Ignore echoed command
                 if decoded.upper() == cmd.upper():
                     continue
                 if decoded == "OK":
@@ -215,7 +258,6 @@ class SerialATTransport:
                 duration_ms=int((time.monotonic() - start) * 1000),
             )
         except Exception as exc:
-            # Drop broken handle so next command reconnects cleanly
             try:
                 self._ser.close()
             except Exception:
@@ -236,6 +278,8 @@ class SerialATTransport:
 
     async def close(self) -> None:
         async with self._lock:
+            self._last_probe_fail_at = 0.0
+            self._last_probe_error = ""
             if self._ser is not None:
                 try:
                     self._ser.close()

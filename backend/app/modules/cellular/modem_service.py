@@ -83,16 +83,8 @@ class ModemService:
         self.db.add_log("INFO", "MODEM", "Updated hardware settings", hw)
 
     async def get_full_status(self) -> dict[str, Any]:
-        await self.ensure_driver_detected()
         net_cfg = self.db.get_setting("network", {})
         active_profile = self.db.get_active_profile()
-
-        identity = await self.driver.get_identity()
-        sim = await self.driver.get_sim_info()
-        reg_op = await self.driver.get_registration_and_operator()
-        signal = await self.driver.get_signal_metrics()
-        pdp_ip = await self.driver.get_pdp_address()
-        usb_mode = await self.driver.get_usb_mode()
         interfaces = await self.network.get_interfaces(net_cfg)
         routes = await self.network.get_routes(net_cfg)
 
@@ -100,6 +92,59 @@ class ModemService:
         cell_iface = next((i for i in interfaces if i["name"] == cell_iface_name), None)
         if cell_iface is None:
             cell_iface = next((i for i in interfaces if i["role"] == "cellular"), None)
+
+        # Fast-fail connectivity probe: if modem is offline/unplugged, return immediately
+        # without executing 12+ sequential AT commands.
+        probe = await self.transport.send_at("AT", timeout=1.5)
+        if not probe.ok:
+            return {
+                "mode": self.mode,
+                "connection_state": "MODEM_OFFLINE",
+                "uptime_seconds": int(time.monotonic() - self._started_at),
+                "modem": {
+                    "driver": self.driver.driver_name,
+                    "manufacturer": "",
+                    "model": "",
+                    "firmware": "",
+                    "imei": "",
+                    "port": self.transport.port_name,
+                    "baudrate": self.transport.baudrate,
+                    "usb_mode": "UNKNOWN",
+                    "connected": False,
+                    "error": probe.error or "No cellular modem detected",
+                },
+                "sim": {"state": "UNKNOWN", "iccid": "", "imsi": ""},
+                "network_registration": {"registration": "UNKNOWN", "operator": "", "rat_hint": ""},
+                "signal": {
+                    "csq": None,
+                    "ber": None,
+                    "rssi_dbm": None,
+                    "rsrp": None,
+                    "rsrq": None,
+                    "sinr": None,
+                    "rat": "UNKNOWN",
+                    "band": "",
+                    "earfcn": None,
+                    "cell_id": "",
+                    "pci": None,
+                    "quality": "NO_SIGNAL",
+                },
+                "cellular_ip": cell_iface.get("ipv4", "") if cell_iface else "",
+                "pdp_ip": "",
+                "active_profile": active_profile,
+                "cellular_interface": cell_iface,
+                "interfaces": interfaces,
+                "routes": routes,
+                "routing_mode": net_cfg.get("routing_mode", "eth_primary"),
+            }
+
+        await self.ensure_driver_detected()
+        identity = await self.driver.get_identity()
+        sim = await self.driver.get_sim_info()
+        reg_op = await self.driver.get_registration_and_operator()
+        signal = await self.driver.get_signal_metrics()
+        pdp_ip = await self.driver.get_pdp_address()
+        usb_mode = await self.driver.get_usb_mode()
 
         # Derive top-level connection state
         if not identity.get("model") and self.mode == "hardware":
