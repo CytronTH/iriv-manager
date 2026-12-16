@@ -5,8 +5,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from app.core.serial_transport import ATResponse
-from app.drivers.base import BaseModemDriver, signal_quality_label
+from app.modules.cellular.drivers.base import BaseModemDriver, signal_quality_label
+from app.modules.cellular.serial_transport import ATResponse
 
 SIMCOM_CNMP = {
     "AUTO": 2,

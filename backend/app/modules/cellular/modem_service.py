@@ -5,14 +5,14 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from app.core.gpio_power import GpioPowerController
-from app.core.network_manager import NetworkManagerAdapter
-from app.core.serial_transport import ATResponse, SerialATTransport, scan_serial_ports
 from app.database import Database
-from app.drivers.base import BaseModemDriver
-from app.drivers.mock_modem import MockATTransport
-from app.drivers.quectel import QuectelDriver
-from app.drivers.simcom import SimcomDriver
+from app.modules.cellular.drivers.base import BaseModemDriver
+from app.modules.cellular.drivers.mock_modem import MockATTransport
+from app.modules.cellular.drivers.quectel import QuectelDriver
+from app.modules.cellular.drivers.simcom import SimcomDriver
+from app.modules.cellular.gpio_power import GpioPowerController
+from app.modules.cellular.network_manager import NetworkManagerAdapter
+from app.modules.cellular.serial_transport import ATResponse, SerialATTransport, scan_serial_ports
 
 
 class ModemService:

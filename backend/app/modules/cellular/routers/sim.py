@@ -14,7 +14,7 @@ from app.models.schemas import (
     SimUnlockRequest,
 )
 
-router = APIRouter(prefix="/api/sim", tags=["sim"])
+router = APIRouter(prefix="/api/cellular/sim", tags=["cellular-sim"])
 
 
 @router.post("/unlock", response_model=GenericActionResponse)

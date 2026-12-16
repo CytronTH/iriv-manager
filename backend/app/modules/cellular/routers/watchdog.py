@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Query
 from app.api.deps import AppContainer, get_container, get_current_user
 from app.models.schemas import GenericActionResponse, WatchdogConfigUpdate
 
-router = APIRouter(prefix="/api/watchdog", tags=["watchdog"])
+router = APIRouter(prefix="/api/cellular/watchdog", tags=["cellular-watchdog"])
 
 
 @router.get("")
@@ -75,7 +75,8 @@ async def export_diagnostics(
     sanitized_profiles = [{**p, "password": "***" if p.get("password") else ""} for p in profiles]
     return {
         "exported_at": datetime.now(timezone.utc).isoformat(),
-        "app": "IRIV Pi Cellular Manager",
+        "app": "IRIV Manager",
+        "module": "Cellular Manager",
         "mode": container.config.mode,
         "status": status_snapshot,
         "hardware_settings": container.db.get_setting("hardware", {}),

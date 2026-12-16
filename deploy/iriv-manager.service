@@ -1,0 +1,18 @@
+[Unit]
+Description=IRIV Manager Web Service (Cytron IRIV PiControl)
+After=network-online.target NetworkManager.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/iriv-manager/backend
+EnvironmentFile=-/etc/iriv-manager.env
+ExecStart=/opt/iriv-manager/venv/bin/uvicorn app.main:app --host ${IRIVM_HOST} --port ${IRIVM_PORT}
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target

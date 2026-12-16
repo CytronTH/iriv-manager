@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import {
+  Server,
   LayoutDashboard,
   Cpu,
   Network,
@@ -10,13 +11,20 @@ import {
   Globe,
   Menu,
   X,
-  Radio,
   AlertTriangle,
+  Boxes,
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { UserInfo } from "../api/client";
 
-export type PageId = "dashboard" | "sim" | "network" | "watchdog" | "console" | "settings";
+export type PageId =
+  | "overview"
+  | "dashboard"
+  | "sim"
+  | "network"
+  | "watchdog"
+  | "console"
+  | "settings";
 
 interface LayoutProps {
   user: UserInfo;
@@ -24,6 +32,11 @@ interface LayoutProps {
   onSelectPage: (page: PageId) => void;
   onLogout: () => void;
   children: React.ReactNode;
+}
+
+interface NavGroup {
+  title: string;
+  items: { id: PageId; label: string; icon: React.ComponentType<{ className?: string }> }[];
 }
 
 export const Layout: React.FC<LayoutProps> = ({
@@ -36,13 +49,25 @@ export const Layout: React.FC<LayoutProps> = ({
   const { lang, setLang, t } = useI18n();
   const [mobileOpen, setMobileOpen] = useState(false);
 
-  const navItems: { id: PageId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-    { id: "dashboard", label: t("navDashboard"), icon: LayoutDashboard },
-    { id: "sim", label: t("navSimApn"), icon: Cpu },
-    { id: "network", label: t("navNetwork"), icon: Network },
-    { id: "watchdog", label: t("navWatchdog"), icon: ShieldAlert },
-    { id: "console", label: t("navConsole"), icon: Terminal },
-    { id: "settings", label: t("navSettings"), icon: Settings },
+  const navGroups: NavGroup[] = [
+    {
+      title: t("groupPlatform"),
+      items: [{ id: "overview", label: t("navOverview"), icon: Server }],
+    },
+    {
+      title: t("groupCellular"),
+      items: [
+        { id: "dashboard", label: t("navDashboard"), icon: LayoutDashboard },
+        { id: "sim", label: t("navSimApn"), icon: Cpu },
+        { id: "network", label: t("navNetwork"), icon: Network },
+        { id: "watchdog", label: t("navWatchdog"), icon: ShieldAlert },
+        { id: "console", label: t("navConsole"), icon: Terminal },
+      ],
+    },
+    {
+      title: t("groupSystem"),
+      items: [{ id: "settings", label: t("navSettings"), icon: Settings }],
+    },
   ];
 
   const handleNav = (id: PageId) => {
@@ -50,20 +75,52 @@ export const Layout: React.FC<LayoutProps> = ({
     setMobileOpen(false);
   };
 
+  const renderNavGroups = () => (
+    <nav className="flex-1 p-3 space-y-5 overflow-y-auto">
+      {navGroups.map((group) => (
+        <div key={group.title}>
+          <p className="px-3.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+            {group.title}
+          </p>
+          <div className="space-y-1">
+            {group.items.map((item) => {
+              const Icon = item.icon;
+              const active = activePage === item.id;
+              return (
+                <button
+                  key={item.id}
+                  onClick={() => handleNav(item.id)}
+                  className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer ${
+                    active
+                      ? "bg-emerald-600 text-white shadow-xs"
+                      : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      ))}
+    </nav>
+  );
+
   return (
     <div className="min-h-screen flex bg-slate-100/80">
       {/* Sidebar Desktop */}
-      <aside className="hidden lg:flex lg:flex-col w-64 bg-slate-900 text-slate-100 shrink-0 sticky top-0 h-screen overflow-y-auto">
+      <aside className="hidden lg:flex lg:flex-col w-64 bg-slate-900 text-slate-100 shrink-0 sticky top-0 h-screen">
         <div className="p-5 border-b border-slate-800">
           <div className="flex items-center gap-2.5">
             <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center">
-              <Radio className="w-5 h-5 text-emerald-400" />
+              <Boxes className="w-5 h-5 text-emerald-400" />
             </div>
             <div>
               <h1 className="font-bold text-sm tracking-tight text-white leading-tight">
                 {t("appName")}
               </h1>
-              <p className="text-[11px] text-slate-400">IRIV PiControl CM4</p>
+              <p className="text-[11px] text-slate-400">Cytron IRIV PiControl</p>
             </div>
           </div>
           <div className="mt-3">
@@ -84,26 +141,7 @@ export const Layout: React.FC<LayoutProps> = ({
           </div>
         </div>
 
-        <nav className="flex-1 p-3 space-y-1">
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const active = activePage === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => handleNav(item.id)}
-                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer ${
-                  active
-                    ? "bg-emerald-600 text-white shadow-xs"
-                    : "text-slate-300 hover:bg-slate-800 hover:text-white"
-                }`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
-              </button>
-            );
-          })}
-        </nav>
+        {renderNavGroups()}
 
         <div className="p-3 border-t border-slate-800 space-y-2">
           <div className="flex items-center justify-between px-3 py-1.5 text-xs text-slate-400">
@@ -137,24 +175,7 @@ export const Layout: React.FC<LayoutProps> = ({
                 <X className="w-5 h-5" />
               </button>
             </div>
-            <nav className="flex-1 p-3 space-y-1">
-              {navItems.map((item) => {
-                const Icon = item.icon;
-                const active = activePage === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    onClick={() => handleNav(item.id)}
-                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium ${
-                      active ? "bg-emerald-600 text-white" : "text-slate-300 hover:bg-slate-800"
-                    }`}
-                  >
-                    <Icon className="w-4 h-4" />
-                    <span>{item.label}</span>
-                  </button>
-                );
-              })}
-            </nav>
+            {renderNavGroups()}
             <div className="p-3 border-t border-slate-800">
               <button
                 onClick={onLogout}
@@ -170,7 +191,6 @@ export const Layout: React.FC<LayoutProps> = ({
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0">
-        {/* Top Mobile Header */}
         <header className="lg:hidden bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between sticky top-0 z-30">
           <div className="flex items-center gap-2.5">
             <button onClick={() => setMobileOpen(true)} className="p-1.5 rounded-lg hover:bg-slate-100">

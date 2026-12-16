@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from app.core.serial_transport import ATResponse, ATTransport
+from app.modules.cellular.serial_transport import ATResponse, ATTransport
 
 REG_STATUS_MAP = {
     0: "NOT_REGISTERED",

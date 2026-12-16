@@ -1,24 +1,36 @@
-"""FastAPI application factory, lifecycle management, and static SPA serving."""
+"""FastAPI application factory, modular router registration, and static SPA serving."""
 
 from __future__ import annotations
 
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import auth, console, network, profiles, settings, sim, simulator, status, watchdog
-from app.api.deps import AppContainer
+from app.api import auth
+from app.api.deps import AppContainer, get_container
 from app.config import AppConfig, load_config
-from app.core.gpio_power import GpioPowerController
-from app.core.network_manager import NetworkManagerAdapter
 from app.core.security import LoginRateLimiter
 from app.database import Database
-from app.services.modem_service import ModemService
-from app.services.watchdog_service import WatchdogService
+from app.modules.cellular.gpio_power import GpioPowerController
+from app.modules.cellular.modem_service import ModemService
+from app.modules.cellular.network_manager import NetworkManagerAdapter
+from app.modules.cellular.routers import (
+    console as cellular_console,
+    network as cellular_network,
+    profiles as cellular_profiles,
+    sim as cellular_sim,
+    simulator as cellular_simulator,
+    status as cellular_status,
+    watchdog as cellular_watchdog,
+)
+from app.modules.cellular.watchdog_service import WatchdogService
+from app.modules.system import router as system_router
+from app.modules.system.system_service import SystemService
 
 
 def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> FastAPI:
@@ -38,6 +50,7 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
 
     hw = db.get_setting("hardware", {})
     net_cfg = db.get_setting("network", {})
+    system_svc = SystemService(mode=cfg.mode)
     network_mgr = NetworkManagerAdapter(mock=is_mock)
     network_mgr.sync_config(net_cfg)
 
@@ -54,6 +67,7 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
     container = AppContainer(
         config=cfg,
         db=db,
+        system=system_svc,
         network=network_mgr,
         gpio=gpio_ctrl,
         modem=modem_svc,
@@ -63,7 +77,7 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        db.add_log("INFO", "MODEM", f"IRIV Pi Cellular Manager started (mode={cfg.mode})")
+        db.add_log("INFO", "SYSTEM", f"IRIV Manager started (mode={cfg.mode})")
         if start_watchdog:
             watchdog_svc.start()
         try:
@@ -74,14 +88,13 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
             db.close()
 
     app = FastAPI(
-        title="IRIV Pi Cellular Manager",
+        title="IRIV Manager",
         version="1.0.0",
-        description="Industrial Cellular & Fixed IP Connection Manager for Cytron IRIV PiControl",
+        description="Industrial Management Platform for Cytron IRIV PiControl (with Cellular Manager module)",
         lifespan=lifespan,
     )
     app.state.container = container
 
-    # Allow local Vite dev server during frontend development
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://localhost:5173", "http://127.0.0.1:5173"],
@@ -90,16 +103,22 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
         allow_headers=["*"],
     )
 
-    # Register API routers
+    @app.get("/api/health", tags=["platform"])
+    async def health(c: AppContainer = Depends(get_container)) -> dict[str, Any]:
+        return {"app": "IRIV Manager", "status": "ok", "mode": c.config.mode}
+
+    # Platform & System routers
     app.include_router(auth.router)
-    app.include_router(status.router)
-    app.include_router(sim.router)
-    app.include_router(profiles.router)
-    app.include_router(network.router)
-    app.include_router(watchdog.router)
-    app.include_router(console.router)
-    app.include_router(settings.router)
-    app.include_router(simulator.router)
+    app.include_router(system_router.router)
+
+    # Feature Module: Cellular Manager routers (/api/cellular/*)
+    app.include_router(cellular_status.router)
+    app.include_router(cellular_sim.router)
+    app.include_router(cellular_profiles.router)
+    app.include_router(cellular_network.router)
+    app.include_router(cellular_watchdog.router)
+    app.include_router(cellular_console.router)
+    app.include_router(cellular_simulator.router)
 
     # Serve bundled React SPA if built
     static_dir: Path = cfg.static_dir
@@ -123,7 +142,7 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
             if index_file.is_file():
                 return FileResponse(str(index_file))
         return {
-            "app": "IRIV Pi Cellular Manager",
+            "app": "IRIV Manager",
             "mode": cfg.mode,
             "message": "Frontend static bundle not built yet. Run `npm run build` in frontend/.",
         }

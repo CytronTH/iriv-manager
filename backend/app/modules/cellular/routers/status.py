@@ -9,12 +9,7 @@ from fastapi import APIRouter, Depends
 from app.api.deps import AppContainer, get_container, get_current_user
 from app.models.schemas import GenericActionResponse
 
-router = APIRouter(prefix="/api", tags=["status"])
-
-
-@router.get("/health")
-async def health(container: AppContainer = Depends(get_container)) -> dict[str, Any]:
-    return {"status": "ok", "mode": container.config.mode}
+router = APIRouter(prefix="/api/cellular", tags=["cellular-status"])
 
 
 @router.get("/status")
@@ -28,7 +23,7 @@ async def get_status(
     return status_data
 
 
-@router.post("/modem/connect", response_model=GenericActionResponse)
+@router.post("/connect", response_model=GenericActionResponse)
 async def reconnect_active_profile(
     _: dict[str, Any] = Depends(get_current_user),
     container: AppContainer = Depends(get_container),
@@ -45,7 +40,7 @@ async def reconnect_active_profile(
     return GenericActionResponse(ok=ok, message="PDP reactivated" if ok else "PDP reactivation failed")
 
 
-@router.post("/modem/reboot", response_model=GenericActionResponse)
+@router.post("/reboot", response_model=GenericActionResponse)
 async def soft_reboot_modem(
     _: dict[str, Any] = Depends(get_current_user),
     container: AppContainer = Depends(get_container),
@@ -57,7 +52,7 @@ async def soft_reboot_modem(
     )
 
 
-@router.post("/modem/hard-reset", response_model=GenericActionResponse)
+@router.post("/hard-reset", response_model=GenericActionResponse)
 async def hard_reset_modem(
     _: dict[str, Any] = Depends(get_current_user),
     container: AppContainer = Depends(get_container),

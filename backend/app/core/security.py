@@ -13,7 +13,7 @@ from typing import Any
 
 import jwt
 
-COOKIE_NAME = "picm_session"
+COOKIE_NAME = "irivm_session"
 
 
 def hash_password(password: str, salt: bytes | None = None) -> str:

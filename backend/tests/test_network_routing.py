@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 def test_static_ip_and_failover_routing(authed_client: TestClient) -> None:
     # Configure static IPv4 + Cellular Primary routing
     upd = authed_client.put(
-        "/api/network/config",
+        "/api/cellular/network/config",
         json={
             "cellular_interface": "usb0",
             "ip_mode": "static",
@@ -26,7 +26,7 @@ def test_static_ip_and_failover_routing(authed_client: TestClient) -> None:
     assert upd.status_code == 200
     assert upd.json()["ok"] is True
 
-    net = authed_client.get("/api/network").json()
+    net = authed_client.get("/api/cellular/network").json()
     cell_iface = next(i for i in net["interfaces"] if i["name"] == "usb0")
     assert cell_iface["ipv4"] == "10.55.12.20"
     assert cell_iface["gateway"] == "10.55.12.1"
@@ -36,9 +36,9 @@ def test_static_ip_and_failover_routing(authed_client: TestClient) -> None:
 
 
 def test_usb_network_mode_switch(authed_client: TestClient) -> None:
-    resp = authed_client.post("/api/network/usb-mode", json={"mode": "QMI", "reboot_now": True})
+    resp = authed_client.post("/api/cellular/network/usb-mode", json={"mode": "QMI", "reboot_now": True})
     assert resp.status_code == 200
     assert resp.json()["data"]["rebooted"] is True
 
-    net = authed_client.get("/api/network").json()
+    net = authed_client.get("/api/cellular/network").json()
     assert net["usb_mode"] == "QMI"

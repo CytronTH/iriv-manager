@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends
 from app.api.deps import AppContainer, get_container, get_current_user
 from app.models.schemas import ATCommandRequest, DnsTestRequest, PingTestRequest
 
-router = APIRouter(prefix="/api/console", tags=["console"])
+router = APIRouter(prefix="/api/cellular/console", tags=["cellular-console"])
 
 
 @router.post("/at")

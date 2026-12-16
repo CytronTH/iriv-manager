@@ -5,8 +5,13 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from app.core.serial_transport import ATResponse
-from app.drivers.base import AUTH_CODE_MAP, BaseModemDriver, csq_to_rssi_dbm, signal_quality_label
+from app.modules.cellular.drivers.base import (
+    AUTH_CODE_MAP,
+    BaseModemDriver,
+    csq_to_rssi_dbm,
+    signal_quality_label,
+)
+from app.modules.cellular.serial_transport import ATResponse
 
 QUECTEL_USBNET_TO_NAME = {
     0: "QMI",

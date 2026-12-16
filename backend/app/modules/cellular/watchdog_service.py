@@ -7,9 +7,9 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
-from app.core.network_manager import NetworkManagerAdapter
 from app.database import Database
-from app.services.modem_service import ModemService
+from app.modules.cellular.modem_service import ModemService
+from app.modules.cellular.network_manager import NetworkManagerAdapter
 
 
 class WatchdogService:

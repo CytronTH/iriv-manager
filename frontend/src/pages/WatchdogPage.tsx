@@ -88,7 +88,7 @@ export const WatchdogPage: React.FC<{
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
       a.href = url;
-      a.download = `iriv-cellular-diagnostics-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
+      a.download = `iriv-manager-diagnostics-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.json`;
       a.click();
       URL.revokeObjectURL(url);
       notify("success", "Exported diagnostic bundle");
@@ -305,6 +305,7 @@ export const WatchdogPage: React.FC<{
             className="px-3 py-2 rounded-xl border border-slate-300 text-xs bg-white"
           >
             <option value="ALL">{t("allCategories")}</option>
+            <option value="SYSTEM">SYSTEM</option>
             <option value="MODEM">MODEM</option>
             <option value="NETWORK">NETWORK</option>
             <option value="WATCHDOG">WATCHDOG</option>

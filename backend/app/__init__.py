@@ -1,1 +1,1 @@
-"""IRIV Pi Cellular Manager backend package."""
+"""IRIV Manager backend package."""

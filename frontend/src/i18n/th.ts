@@ -1,12 +1,16 @@
 export const th = {
-  appName: "IRIV Pi Cellular Manager",
-  appSubtitle: "ระบบจัดการซิม 4G LTE และ Fixed IP สำหรับ IRIV PiControl",
+  appName: "IRIV Manager",
+  appSubtitle: "แพลตฟอร์มจัดการบอร์ด Cytron IRIV PiControl",
   mockModeBadge: "โหมดจำลอง (Simulator)",
   hardwareModeBadge: "ฮาร์ดแวร์จริง",
   defaultPasswordWarn: "กำลังใช้รหัสผ่านเริ่มต้น กรุณาเปลี่ยนรหัสผ่านในหน้า 'ตั้งค่าระบบ'",
 
-  // Nav
-  navDashboard: "หน้าหลัก",
+  // Nav & Sidebar Groups
+  groupPlatform: "แพลตฟอร์ม",
+  groupCellular: "Cellular Manager",
+  groupSystem: "ระบบและความปลอดภัย",
+  navOverview: "ภาพรวมระบบ (Overview)",
+  navDashboard: "สถานะเซลลูลาร์",
   navSimApn: "ซิมและ APN / Fixed IP",
   navNetwork: "เครือข่ายและ Routing",
   navWatchdog: "Watchdog และ Log",
@@ -14,9 +18,25 @@ export const th = {
   navSettings: "ตั้งค่าระบบ",
   logout: "ออกจากระบบ",
 
+  // Overview Page
+  overviewTitle: "ภาพรวมระบบ IRIV PiControl",
+  overviewSubtitle: "ตรวจสอบสุขภาพฮาร์ดแวร์ของบอร์ดและเข้าถึงโมดูลจัดการต่างๆ ของ IRIV Manager",
+  boardInfoTitle: "ข้อมูลบอร์ดควบคุม",
+  cpuUsage: "การใช้งาน CPU",
+  memoryUsage: "หน่วยความจำ (RAM)",
+  diskUsage: "พื้นที่จัดเก็บ (Storage)",
+  socTemp: "อุณหภูมิ SoC",
+  systemUptime: "เวลาทำงานเครื่อง",
+  installedModulesTitle: "ฟีเจอร์และโมดูลที่ติดตั้ง (Installed Modules)",
+  moduleCellularDesc: "จัดการซิมการ์ด 4G LTE, ตั้งค่า Fixed IP / Private APN, Failover Routing, Watchdog และ AT Console",
+  openModuleBtn: "เปิด Cellular Manager",
+  quickSimSetup: "ตั้งค่าซิม / APN",
+  quickAtConsole: "AT Console",
+  futureModulesHint: "สถาปัตยกรรมแบบ Modular พร้อมรองรับการเพิ่มฟีเจอร์ในอนาคต (เช่น GPIO / Relay I/O, RS485 / Modbus, Wi-Fi & VPN)",
+
   // Login
-  loginTitle: "เข้าสู่ระบบจัดการเซลลูลาร์",
-  loginDesc: "เชื่อมต่อกับบอร์ด IRIV PiControl เพื่อตั้งค่าซิม APN, Fixed IP และตรวจสอบสัญญาณ",
+  loginTitle: "เข้าสู่ระบบ IRIV Manager",
+  loginDesc: "เชื่อมต่อกับบอร์ด Cytron IRIV PiControl เพื่อจัดการระบบและโมดูล Cellular Manager",
   username: "ชื่อผู้ใช้",
   password: "รหัสผ่าน",
   signIn: "เข้าสู่ระบบ",

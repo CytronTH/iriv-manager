@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from app.core.serial_transport import ATResponse
-from app.drivers.base import BaseModemDriver, csq_to_rssi_dbm
-from app.drivers.quectel import QuectelDriver
-from app.drivers.simcom import SimcomDriver
+from app.modules.cellular.drivers.base import BaseModemDriver, csq_to_rssi_dbm
+from app.modules.cellular.drivers.quectel import QuectelDriver
+from app.modules.cellular.drivers.simcom import SimcomDriver
+from app.modules.cellular.serial_transport import ATResponse
 
 
 def test_quectel_qeng_lte_parser() -> None:

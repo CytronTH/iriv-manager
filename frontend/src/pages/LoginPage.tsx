@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Radio, Lock, User, Globe } from "lucide-react";
+import { Boxes, Lock, User, Globe } from "lucide-react";
 import { api, type UserInfo } from "../api/client";
 import { useI18n } from "../i18n";
 
@@ -41,11 +41,11 @@ export const LoginPage: React.FC<{ onLoggedIn: (user: UserInfo) => void }> = ({ 
       <div className="w-full max-w-md bg-white rounded-3xl shadow-2xl border border-slate-200 p-8 relative z-10">
         <div className="flex items-center gap-3 mb-6">
           <div className="w-12 h-12 rounded-2xl bg-emerald-600 text-white flex items-center justify-center shadow-md shadow-emerald-600/30">
-            <Radio className="w-6 h-6" />
+            <Boxes className="w-6 h-6" />
           </div>
           <div>
             <h1 className="text-xl font-bold text-slate-900">{t("appName")}</h1>
-            <p className="text-xs text-slate-500">Cytron IRIV PiControl • 4G LTE</p>
+            <p className="text-xs text-slate-500">Cytron IRIV PiControl Platform</p>
           </div>
         </div>
 

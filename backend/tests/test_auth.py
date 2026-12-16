@@ -6,8 +6,8 @@ from fastapi.testclient import TestClient
 
 
 def test_unauthenticated_blocked(app_client: TestClient) -> None:
-    resp = app_client.get("/api/status")
-    assert resp.status_code == 401
+    assert app_client.get("/api/system/overview").status_code == 401
+    assert app_client.get("/api/cellular/status").status_code == 401
 
 
 def test_login_logout_and_change_password(app_client: TestClient) -> None:

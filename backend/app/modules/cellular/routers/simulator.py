@@ -7,10 +7,10 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, status
 
 from app.api.deps import AppContainer, get_container, get_current_user
-from app.drivers.mock_modem import MockATTransport
+from app.modules.cellular.drivers.mock_modem import MockATTransport
 from app.models.schemas import SimulatorUpdateRequest
 
-router = APIRouter(prefix="/api/simulator", tags=["simulator"])
+router = APIRouter(prefix="/api/cellular/simulator", tags=["cellular-simulator"])
 
 
 @router.get("")

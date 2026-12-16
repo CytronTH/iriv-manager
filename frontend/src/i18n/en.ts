@@ -1,14 +1,18 @@
 import type { TranslationKey } from "./th";
 
 export const en: Record<TranslationKey, string> = {
-  appName: "IRIV Pi Cellular Manager",
-  appSubtitle: "4G LTE SIM & Fixed IP Connection Manager for IRIV PiControl",
+  appName: "IRIV Manager",
+  appSubtitle: "Industrial Management Platform for Cytron IRIV PiControl",
   mockModeBadge: "Simulator Mode",
   hardwareModeBadge: "Hardware Mode",
   defaultPasswordWarn: "Default admin password is active. Please change it in Settings.",
 
-  // Nav
-  navDashboard: "Dashboard",
+  // Nav & Sidebar Groups
+  groupPlatform: "Platform",
+  groupCellular: "Cellular Manager",
+  groupSystem: "System & Security",
+  navOverview: "System Overview",
+  navDashboard: "Cellular Dashboard",
   navSimApn: "SIM & APN / Fixed IP",
   navNetwork: "Network & Routing",
   navWatchdog: "Watchdog & Logs",
@@ -16,9 +20,25 @@ export const en: Record<TranslationKey, string> = {
   navSettings: "System Settings",
   logout: "Sign Out",
 
+  // Overview Page
+  overviewTitle: "IRIV PiControl System Overview",
+  overviewSubtitle: "Monitor controller hardware health and manage installed IRIV Manager modules.",
+  boardInfoTitle: "Controller Hardware",
+  cpuUsage: "CPU Load",
+  memoryUsage: "Memory (RAM)",
+  diskUsage: "Storage (Disk)",
+  socTemp: "SoC Temperature",
+  systemUptime: "System Uptime",
+  installedModulesTitle: "Installed Feature Modules",
+  moduleCellularDesc: "Manage 4G LTE SIM cards, Private APN / Fixed IP, failover routing, auto-reconnect watchdog, and AT console.",
+  openModuleBtn: "Open Cellular Manager",
+  quickSimSetup: "SIM & APN Setup",
+  quickAtConsole: "AT Console",
+  futureModulesHint: "Modular platform ready for upcoming IRIV PiControl modules (GPIO / Relay I/O, RS485 / Modbus, Wi-Fi & VPN).",
+
   // Login
-  loginTitle: "Cellular Manager Sign In",
-  loginDesc: "Manage SIM cards, Private APN / Fixed IP, failover routing, and LTE telemetry on IRIV PiControl.",
+  loginTitle: "Sign In to IRIV Manager",
+  loginDesc: "Manage your Cytron IRIV PiControl controller, system health, and Cellular Manager.",
   username: "Username",
   password: "Password",
   signIn: "Sign In",

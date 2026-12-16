@@ -7,7 +7,7 @@ import re
 import time
 from typing import Any
 
-from app.core.serial_transport import ATResponse
+from app.modules.cellular.serial_transport import ATResponse
 
 SIGNAL_PRESETS: dict[str, dict[str, int]] = {
     "EXCELLENT": {"csq": 28, "rsrp": -74, "rsrq": -7, "rssi": -57, "sinr": 24},

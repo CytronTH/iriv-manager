@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# IRIV Pi Cellular Manager Installer for Raspberry Pi OS (Bookworm & Bullseye)
+# IRIV Manager Installer for Cytron IRIV PiControl (Raspberry Pi OS Bookworm & Bullseye)
 # Usage: sudo bash deploy/install.sh [--port 8080] [--password mypassword]
 
-INSTALL_DIR="/opt/iriv-cellular-manager"
-ENV_FILE="/etc/iriv-cellular-manager.env"
-SERVICE_NAME="iriv-cellular-manager.service"
+INSTALL_DIR="/opt/iriv-manager"
+ENV_FILE="/etc/iriv-manager.env"
+SERVICE_NAME="iriv-manager.service"
 PORT="8080"
 ADMIN_PASS=""
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -56,13 +56,12 @@ if [[ -n "${BOOT_CFG}" ]]; then
   fi
 fi
 
-# Drive GPIO 6 High immediately so the modem powers on right away
 if command -v gpioset >/dev/null 2>&1; then
   gpioset gpiochip0 6=1 2>/dev/null || gpioset -t0 -c gpiochip0 6=1 2>/dev/null || true
 fi
 
 echo "=== [3/6] Installing ModemManager udev ignore rule (Quectel / SIMCom) ==="
-cp "${SRC_DIR}/deploy/99-iriv-cellular-mm-ignore.rules" /etc/udev/rules.d/99-iriv-cellular-mm-ignore.rules
+cp "${SRC_DIR}/deploy/99-iriv-manager-mm-ignore.rules" /etc/udev/rules.d/99-iriv-manager-mm-ignore.rules
 udevadm control --reload-rules || true
 udevadm trigger || true
 
@@ -98,18 +97,18 @@ ADMIN_PASS="${ADMIN_PASS:-irivadmin}"
 
 if [[ ! -f "${ENV_FILE}" ]]; then
   cat > "${ENV_FILE}" <<EOF
-PICM_HOST=0.0.0.0
-PICM_PORT=${PORT}
-PICM_MODE=hardware
-PICM_DB_PATH=${INSTALL_DIR}/data/cellular_manager.db
-PICM_STATIC_DIR=${INSTALL_DIR}/backend/static
-PICM_ADMIN_USER=admin
-PICM_ADMIN_PASSWORD=${ADMIN_PASS}
-PICM_SERIAL_PORT=auto
-PICM_SERIAL_BAUD=115200
-PICM_GPIO_CHIP=gpiochip0
-PICM_GPIO_PIN=6
-PICM_GPIO_PULSE_SEC=3.0
+IRIVM_HOST=0.0.0.0
+IRIVM_PORT=${PORT}
+IRIVM_MODE=hardware
+IRIVM_DB_PATH=${INSTALL_DIR}/data/iriv_manager.db
+IRIVM_STATIC_DIR=${INSTALL_DIR}/backend/static
+IRIVM_ADMIN_USER=admin
+IRIVM_ADMIN_PASSWORD=${ADMIN_PASS}
+IRIVM_SERIAL_PORT=auto
+IRIVM_SERIAL_BAUD=115200
+IRIVM_GPIO_CHIP=gpiochip0
+IRIVM_GPIO_PIN=6
+IRIVM_GPIO_PULSE_SEC=3.0
 EOF
   chmod 600 "${ENV_FILE}"
   echo "Created ${ENV_FILE}"
@@ -126,7 +125,7 @@ systemctl restart "${SERVICE_NAME}"
 IP_ADDR="$(hostname -I | awk '{print $1}')"
 echo ""
 echo "================================================================="
-echo " IRIV Pi Cellular Manager installed successfully!"
+echo " IRIV Manager installed successfully!"
 echo " Open in browser: http://${IP_ADDR:-<iriv-ip>}:${PORT}"
 echo " Service status : sudo systemctl status ${SERVICE_NAME}"
 echo " Service logs   : sudo journalctl -u ${SERVICE_NAME} -f"

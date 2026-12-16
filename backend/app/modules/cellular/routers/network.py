@@ -9,7 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from app.api.deps import AppContainer, get_container, get_current_user
 from app.models.schemas import GenericActionResponse, NetworkConfigUpdate, UsbModeRequest
 
-router = APIRouter(prefix="/api/network", tags=["network"])
+router = APIRouter(prefix="/api/cellular/network", tags=["cellular-network"])
 
 
 @router.get("")

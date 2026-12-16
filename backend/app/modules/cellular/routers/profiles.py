@@ -15,7 +15,7 @@ from app.models.schemas import (
     ProfileApplyResponse,
 )
 
-router = APIRouter(prefix="/api/profiles", tags=["profiles"])
+router = APIRouter(prefix="/api/cellular/profiles", tags=["cellular-profiles"])
 
 
 @router.get("", response_model=list[ApnProfileOut])

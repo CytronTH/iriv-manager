@@ -180,6 +180,57 @@ export interface DetectedPort {
   is_known_modem: number;
 }
 
+export interface SystemInfo {
+  hostname: string;
+  board_model: string;
+  os_name: string;
+  kernel: string;
+  architecture: string;
+  cpu_cores: number;
+  cpu_percent: number;
+  load_avg: number[];
+  memory_total_mb: number;
+  memory_used_mb: number;
+  memory_percent: number;
+  disk_total_gb: number;
+  disk_used_gb: number;
+  disk_percent: number;
+  temperature_c: number | null;
+  system_uptime_seconds: number;
+  service_uptime_seconds: number;
+}
+
+export interface ModuleOverviewItem {
+  id: string;
+  name: string;
+  enabled: boolean;
+  status: string;
+  summary: {
+    cellular_ip?: string;
+    carrier?: string;
+    rat?: string;
+    band?: string;
+    signal_quality?: string;
+    rsrp?: number | null;
+    active_apn?: string;
+    active_profile_name?: string;
+    sim_state?: string;
+    modem_model?: string;
+    watchdog_enabled?: boolean;
+    watchdog_action?: string;
+  };
+}
+
+export interface SystemOverview {
+  app: string;
+  version: string;
+  mode: "hardware" | "mock";
+  system: SystemInfo;
+  modules: ModuleOverviewItem[];
+  interfaces: NetworkInterface[];
+  recent_logs: EventLog[];
+}
+
 export interface SimulatorState {
   sim_state: "READY" | "SIM PIN" | "SIM PUK" | "NOT INSERTED";
   sim_pin_hint: string;
@@ -243,44 +294,60 @@ export const api = {
       body: JSON.stringify({ current_password, new_password }),
     }),
 
-  // Dashboard & Modem
-  getStatus: () => request<FullStatus>("/api/status"),
+  // System Overview & Hardware
+  getSystemOverview: () => request<SystemOverview>("/api/system/overview"),
+  getHardwareSettings: () =>
+    request<{
+      mode: string;
+      hardware: HardwareSettings;
+      active_port: string;
+      active_driver: string;
+      detected_ports: DetectedPort[];
+    }>("/api/system/hardware"),
+  updateHardwareSettings: (hw: HardwareSettings) =>
+    request<{ ok: boolean; message: string }>("/api/system/hardware", {
+      method: "PUT",
+      body: JSON.stringify(hw),
+    }),
+
+  // Cellular Dashboard & Modem
+  getStatus: () => request<FullStatus>("/api/cellular/status"),
   connectActive: () =>
-    request<{ ok: boolean; message: string }>("/api/modem/connect", { method: "POST" }),
+    request<{ ok: boolean; message: string }>("/api/cellular/connect", { method: "POST" }),
   softReboot: () =>
-    request<{ ok: boolean; message: string }>("/api/modem/reboot", { method: "POST" }),
+    request<{ ok: boolean; message: string }>("/api/cellular/reboot", { method: "POST" }),
   hardResetGpio: () =>
-    request<{ ok: boolean; message: string }>("/api/modem/hard-reset", { method: "POST" }),
+    request<{ ok: boolean; message: string }>("/api/cellular/hard-reset", { method: "POST" }),
 
   // SIM
   unlockSim: (pin: string) =>
-    request<{ ok: boolean; message: string }>("/api/sim/unlock", {
+    request<{ ok: boolean; message: string }>("/api/cellular/sim/unlock", {
       method: "POST",
       body: JSON.stringify({ pin }),
     }),
   setSimPinLock: (enabled: boolean, pin: string) =>
-    request<{ ok: boolean; message: string }>("/api/sim/pin-lock", {
+    request<{ ok: boolean; message: string }>("/api/cellular/sim/pin-lock", {
       method: "POST",
       body: JSON.stringify({ enabled, pin }),
     }),
   changeSimPin: (old_pin: string, new_pin: string) =>
-    request<{ ok: boolean; message: string }>("/api/sim/change-pin", {
+    request<{ ok: boolean; message: string }>("/api/cellular/sim/change-pin", {
       method: "POST",
       body: JSON.stringify({ old_pin, new_pin }),
     }),
 
   // Profiles
-  listProfiles: () => request<ApnProfile[]>("/api/profiles"),
+  listProfiles: () => request<ApnProfile[]>("/api/cellular/profiles"),
   createProfile: (payload: Omit<ApnProfile, "id" | "is_preset" | "is_active" | "created_at" | "updated_at">) =>
-    request<ApnProfile>("/api/profiles", { method: "POST", body: JSON.stringify(payload) }),
+    request<ApnProfile>("/api/cellular/profiles", { method: "POST", body: JSON.stringify(payload) }),
   updateProfile: (
     id: number,
     payload: Omit<ApnProfile, "id" | "is_preset" | "is_active" | "created_at" | "updated_at">
-  ) => request<ApnProfile>(`/api/profiles/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
+  ) => request<ApnProfile>(`/api/cellular/profiles/${id}`, { method: "PUT", body: JSON.stringify(payload) }),
   deleteProfile: (id: number) =>
-    request<{ ok: boolean; message: string }>(`/api/profiles/${id}`, { method: "DELETE" }),
+    request<{ ok: boolean; message: string }>(`/api/cellular/profiles/${id}`, { method: "DELETE" }),
   applyProfile: (id: number) =>
-    request<ProfileApplyResponse>(`/api/profiles/${id}/apply`, { method: "POST" }),
+    request<ProfileApplyResponse>(`/api/cellular/profiles/${id}/apply`, { method: "POST" }),
 
   // Network
   getNetwork: () =>
@@ -290,36 +357,36 @@ export const api = {
       usb_mode: string;
       interfaces: NetworkInterface[];
       routes: RouteEntry[];
-    }>("/api/network"),
+    }>("/api/cellular/network"),
   updateNetworkConfig: (cfg: NetworkConfig) =>
-    request<{ ok: boolean; message: string }>("/api/network/config", {
+    request<{ ok: boolean; message: string }>("/api/cellular/network/config", {
       method: "PUT",
       body: JSON.stringify(cfg),
     }),
   setUsbMode: (mode: "ECM" | "QMI" | "MBIM" | "RNDIS", reboot_now: boolean) =>
-    request<{ ok: boolean; message: string }>("/api/network/usb-mode", {
+    request<{ ok: boolean; message: string }>("/api/cellular/network/usb-mode", {
       method: "POST",
       body: JSON.stringify({ mode, reboot_now }),
     }),
 
   // Watchdog & Logs
-  getWatchdog: () => request<WatchdogStatus>("/api/watchdog"),
+  getWatchdog: () => request<WatchdogStatus>("/api/cellular/watchdog"),
   updateWatchdog: (cfg: WatchdogConfig) =>
-    request<{ ok: boolean; message: string }>("/api/watchdog/config", {
+    request<{ ok: boolean; message: string }>("/api/cellular/watchdog/config", {
       method: "PUT",
       body: JSON.stringify(cfg),
     }),
-  runWatchdogNow: () => request<WatchdogStatus>("/api/watchdog/check-now", { method: "POST" }),
+  runWatchdogNow: () => request<WatchdogStatus>("/api/cellular/watchdog/check-now", { method: "POST" }),
   listLogs: (params?: { limit?: number; category?: string; level?: string; search?: string }) => {
     const qs = new URLSearchParams();
     if (params?.limit) qs.set("limit", String(params.limit));
     if (params?.category && params.category !== "ALL") qs.set("category", params.category);
-    if (params?.level && params.level !== "ALL") qs.set("level", params.level);
+    if (params?.level && params?.level !== "ALL") qs.set("level", params.level);
     if (params?.search) qs.set("search", params.search);
-    return request<{ logs: EventLog[]; count: number }>(`/api/watchdog/logs?${qs.toString()}`);
+    return request<{ logs: EventLog[]; count: number }>(`/api/cellular/watchdog/logs?${qs.toString()}`);
   },
-  clearLogs: () => request<{ ok: boolean; message: string }>("/api/watchdog/logs", { method: "DELETE" }),
-  exportDiagnostics: () => request<Record<string, unknown>>("/api/watchdog/diagnostics-export"),
+  clearLogs: () => request<{ ok: boolean; message: string }>("/api/cellular/watchdog/logs", { method: "DELETE" }),
+  exportDiagnostics: () => request<Record<string, unknown>>("/api/cellular/watchdog/diagnostics-export"),
 
   // Console & Diagnostics
   sendAt: (command: string, timeout = 5) =>
@@ -330,7 +397,7 @@ export const api = {
       raw: string;
       error: string | null;
       duration_ms: number;
-    }>("/api/console/at", { method: "POST", body: JSON.stringify({ command, timeout }) }),
+    }>("/api/cellular/console/at", { method: "POST", body: JSON.stringify({ command, timeout }) }),
   pingTest: (target: string, count: number, interfaceName?: string) =>
     request<{
       ok: boolean;
@@ -341,7 +408,7 @@ export const api = {
       loss_percent: number;
       avg_ms: number | null;
       output: string;
-    }>("/api/console/ping", {
+    }>("/api/cellular/console/ping", {
       method: "POST",
       body: JSON.stringify({ target, count, interface: interfaceName || null }),
     }),
@@ -352,27 +419,12 @@ export const api = {
       addresses: string[];
       duration_ms: number;
       error: string | null;
-    }>("/api/console/dns", { method: "POST", body: JSON.stringify({ hostname }) }),
-
-  // Hardware Settings
-  getHardwareSettings: () =>
-    request<{
-      mode: string;
-      hardware: HardwareSettings;
-      active_port: string;
-      active_driver: string;
-      detected_ports: DetectedPort[];
-    }>("/api/settings/hardware"),
-  updateHardwareSettings: (hw: HardwareSettings) =>
-    request<{ ok: boolean; message: string }>("/api/settings/hardware", {
-      method: "PUT",
-      body: JSON.stringify(hw),
-    }),
+    }>("/api/cellular/console/dns", { method: "POST", body: JSON.stringify({ hostname }) }),
 
   // Simulator (Mock Mode)
-  getSimulator: () => request<{ enabled: boolean; state?: SimulatorState }>("/api/simulator"),
+  getSimulator: () => request<{ enabled: boolean; state?: SimulatorState }>("/api/cellular/simulator"),
   updateSimulator: (payload: Record<string, unknown>) =>
-    request<{ enabled: boolean; state: SimulatorState }>("/api/simulator", {
+    request<{ enabled: boolean; state: SimulatorState }>("/api/cellular/simulator", {
       method: "POST",
       body: JSON.stringify(payload),
     }),

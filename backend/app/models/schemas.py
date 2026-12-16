@@ -1,4 +1,4 @@
-"""Pydantic request/response schemas for IRIV Pi Cellular Manager."""
+"""Pydantic request/response schemas for IRIV Manager."""
 
 from __future__ import annotations
 

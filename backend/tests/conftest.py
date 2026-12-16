@@ -1,4 +1,4 @@
-"""Shared pytest fixtures for IRIV Pi Cellular Manager backend tests."""
+"""Shared pytest fixtures for IRIV Manager backend tests."""
 
 from __future__ import annotations
 
