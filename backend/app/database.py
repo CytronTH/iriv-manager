@@ -1,0 +1,517 @@
+"""SQLite persistence layer for users, APN profiles, settings, and event logs."""
+
+from __future__ import annotations
+
+import json
+import secrets
+import sqlite3
+import threading
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from app.core.security import hash_password
+
+DEFAULT_PRESETS: list[dict[str, Any]] = [
+    {
+        "name": "AIS Internet",
+        "carrier": "AIS",
+        "apn": "internet",
+        "pdp_type": "IP",
+        "auth_type": "NONE",
+        "username": "",
+        "password": "",
+        "static_pdp_ip": "",
+        "network_mode": "AUTO",
+        "roaming_enabled": 0,
+        "is_preset": 1,
+        "is_active": 1,
+    },
+    {
+        "name": "TrueMove H Internet",
+        "carrier": "TrueMove H",
+        "apn": "internet",
+        "pdp_type": "IP",
+        "auth_type": "PAP",
+        "username": "true",
+        "password": "true",
+        "static_pdp_ip": "",
+        "network_mode": "AUTO",
+        "roaming_enabled": 0,
+        "is_preset": 1,
+        "is_active": 0,
+    },
+    {
+        "name": "dtac Internet",
+        "carrier": "dtac",
+        "apn": "www.dtac.co.th",
+        "pdp_type": "IP",
+        "auth_type": "NONE",
+        "username": "",
+        "password": "",
+        "static_pdp_ip": "",
+        "network_mode": "AUTO",
+        "roaming_enabled": 0,
+        "is_preset": 1,
+        "is_active": 0,
+    },
+    {
+        "name": "NT / TOT / CAT Mobile",
+        "carrier": "NT",
+        "apn": "internet",
+        "pdp_type": "IP",
+        "auth_type": "NONE",
+        "username": "",
+        "password": "",
+        "static_pdp_ip": "",
+        "network_mode": "AUTO",
+        "roaming_enabled": 0,
+        "is_preset": 1,
+        "is_active": 0,
+    },
+    {
+        "name": "Private APN / Fixed IP (Template)",
+        "carrier": "Custom Fixed IP",
+        "apn": "private.apn.example",
+        "pdp_type": "IP",
+        "auth_type": "PAP",
+        "username": "fixedip_user",
+        "password": "",
+        "static_pdp_ip": "",
+        "network_mode": "LTE",
+        "roaming_enabled": 0,
+        "is_preset": 1,
+        "is_active": 0,
+    },
+]
+
+DEFAULT_WATCHDOG_CONFIG: dict[str, Any] = {
+    "enabled": True,
+    "interval_seconds": 30,
+    "ping_targets": ["8.8.8.8", "1.1.1.1"],
+    "ping_timeout_seconds": 4,
+    "fail_threshold": 3,
+    "enable_interface_bounce": True,
+    "enable_soft_reset": True,
+    "enable_hard_reset": True,
+    "hard_reset_cooldown_seconds": 300,
+}
+
+DEFAULT_NETWORK_CONFIG: dict[str, Any] = {
+    "cellular_interface": "usb0",
+    "ip_mode": "dhcp",  # "dhcp" | "static"
+    "static_ip": "",
+    "prefix_length": 24,
+    "gateway": "",
+    "dns_primary": "8.8.8.8",
+    "dns_secondary": "1.1.1.1",
+    "routing_mode": "eth_primary",  # "eth_primary" | "cellular_primary" | "custom"
+    "eth_interface": "eth0",
+    "eth_metric": 100,
+    "cellular_metric": 400,
+}
+
+
+def utc_now_iso() -> str:
+    return datetime.now(timezone.utc).isoformat()
+
+
+class Database:
+    """Thread-safe SQLite database wrapper."""
+
+    def __init__(self, db_path: Path) -> None:
+        self.db_path = db_path
+        self._lock = threading.RLock()
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+        self._conn.row_factory = sqlite3.Row
+        with self._lock:
+            self._conn.execute("PRAGMA journal_mode=WAL;")
+            self._conn.execute("PRAGMA foreign_keys=ON;")
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    def init_schema(
+        self,
+        default_admin_user: str = "admin",
+        default_admin_password: str = "irivadmin",
+        serial_port: str = "auto",
+        serial_baudrate: int = 115200,
+        gpio_chip: str = "gpiochip0",
+        gpio_pin: int = 6,
+        gpio_pulse_seconds: float = 3.0,
+    ) -> None:
+        with self._lock:
+            cur = self._conn.cursor()
+            cur.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS users (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    username TEXT UNIQUE NOT NULL,
+                    password_hash TEXT NOT NULL,
+                    must_change_password INTEGER NOT NULL DEFAULT 1,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS apn_profiles (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    carrier TEXT NOT NULL DEFAULT '',
+                    apn TEXT NOT NULL,
+                    pdp_type TEXT NOT NULL DEFAULT 'IP',
+                    auth_type TEXT NOT NULL DEFAULT 'NONE',
+                    username TEXT NOT NULL DEFAULT '',
+                    password TEXT NOT NULL DEFAULT '',
+                    static_pdp_ip TEXT NOT NULL DEFAULT '',
+                    network_mode TEXT NOT NULL DEFAULT 'AUTO',
+                    roaming_enabled INTEGER NOT NULL DEFAULT 0,
+                    is_preset INTEGER NOT NULL DEFAULT 0,
+                    is_active INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS settings (
+                    key TEXT PRIMARY KEY,
+                    value_json TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS event_logs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp TEXT NOT NULL,
+                    level TEXT NOT NULL,
+                    category TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    details_json TEXT NOT NULL DEFAULT '{}'
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_event_logs_ts ON event_logs(timestamp DESC);
+                CREATE INDEX IF NOT EXISTS idx_event_logs_cat ON event_logs(category);
+                """
+            )
+            now = utc_now_iso()
+
+            # Seed default admin if none exists
+            row = cur.execute("SELECT id FROM users WHERE username = ?", (default_admin_user,)).fetchone()
+            if row is None:
+                cur.execute(
+                    """
+                    INSERT INTO users (username, password_hash, must_change_password, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        default_admin_user,
+                        hash_password(default_admin_password),
+                        1 if default_admin_password == "irivadmin" else 0,
+                        now,
+                    ),
+                )
+
+            # Seed JWT secret key if absent
+            if cur.execute("SELECT key FROM settings WHERE key = 'jwt_secret'").fetchone() is None:
+                cur.execute(
+                    "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    ("jwt_secret", json.dumps(secrets.token_urlsafe(48)), now),
+                )
+
+            # Seed hardware settings
+            default_hw = {
+                "serial_port": serial_port,
+                "serial_baudrate": serial_baudrate,
+                "driver_override": "auto",  # auto | quectel | simcom | generic
+                "gpio_chip": gpio_chip,
+                "gpio_pin": gpio_pin,
+                "gpio_pulse_seconds": gpio_pulse_seconds,
+            }
+            if cur.execute("SELECT key FROM settings WHERE key = 'hardware'").fetchone() is None:
+                cur.execute(
+                    "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    ("hardware", json.dumps(default_hw), now),
+                )
+
+            if cur.execute("SELECT key FROM settings WHERE key = 'watchdog'").fetchone() is None:
+                cur.execute(
+                    "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    ("watchdog", json.dumps(DEFAULT_WATCHDOG_CONFIG), now),
+                )
+
+            if cur.execute("SELECT key FROM settings WHERE key = 'network'").fetchone() is None:
+                cur.execute(
+                    "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    ("network", json.dumps(DEFAULT_NETWORK_CONFIG), now),
+                )
+
+            # Seed Thai carrier presets if empty
+            count = cur.execute("SELECT COUNT(*) AS cnt FROM apn_profiles").fetchone()["cnt"]
+            if count == 0:
+                for p in DEFAULT_PRESETS:
+                    cur.execute(
+                        """
+                        INSERT INTO apn_profiles (
+                            name, carrier, apn, pdp_type, auth_type, username, password,
+                            static_pdp_ip, network_mode, roaming_enabled, is_preset, is_active,
+                            created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            p["name"],
+                            p["carrier"],
+                            p["apn"],
+                            p["pdp_type"],
+                            p["auth_type"],
+                            p["username"],
+                            p["password"],
+                            p["static_pdp_ip"],
+                            p["network_mode"],
+                            p["roaming_enabled"],
+                            p["is_preset"],
+                            p["is_active"],
+                            now,
+                            now,
+                        ),
+                    )
+
+            self._conn.commit()
+
+    # ── Settings ──────────────────────────────────────────────────────────
+    def get_setting(self, key: str, default: Any = None) -> Any:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value_json FROM settings WHERE key = ?",
+                (key,),
+            ).fetchone()
+            if row is None:
+                return default
+            return json.loads(row["value_json"])
+
+    def set_setting(self, key: str, value: Any) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO settings (key, value_json, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    value_json = excluded.value_json,
+                    updated_at = excluded.updated_at
+                """,
+                (key, json.dumps(value), utc_now_iso()),
+            )
+            self._conn.commit()
+
+    # ── Users ─────────────────────────────────────────────────────────────
+    def get_user(self, username: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT id, username, password_hash, must_change_password, updated_at FROM users WHERE username = ?",
+                (username,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def update_user_password(self, username: str, new_password_hash: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE users
+                SET password_hash = ?, must_change_password = 0, updated_at = ?
+                WHERE username = ?
+                """,
+                (new_password_hash, utc_now_iso(), username),
+            )
+            self._conn.commit()
+
+    # ── APN Profiles ──────────────────────────────────────────────────────
+    @staticmethod
+    def _row_to_profile(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["roaming_enabled"] = bool(d["roaming_enabled"])
+        d["is_preset"] = bool(d["is_preset"])
+        d["is_active"] = bool(d["is_active"])
+        return d
+
+    def list_profiles(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM apn_profiles ORDER BY is_active DESC, is_preset DESC, id ASC"
+            ).fetchall()
+            return [self._row_to_profile(r) for r in rows]
+
+    def get_profile(self, profile_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM apn_profiles WHERE id = ?",
+                (profile_id,),
+            ).fetchone()
+            return self._row_to_profile(row) if row else None
+
+    def get_active_profile(self) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM apn_profiles WHERE is_active = 1 LIMIT 1"
+            ).fetchone()
+            return self._row_to_profile(row) if row else None
+
+    def create_profile(self, data: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO apn_profiles (
+                    name, carrier, apn, pdp_type, auth_type, username, password,
+                    static_pdp_ip, network_mode, roaming_enabled, is_preset, is_active,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, ?, ?)
+                """,
+                (
+                    data["name"],
+                    data.get("carrier", ""),
+                    data["apn"],
+                    data.get("pdp_type", "IP"),
+                    data.get("auth_type", "NONE"),
+                    data.get("username", ""),
+                    data.get("password", ""),
+                    data.get("static_pdp_ip", ""),
+                    data.get("network_mode", "AUTO"),
+                    1 if data.get("roaming_enabled", False) else 0,
+                    now,
+                    now,
+                ),
+            )
+            self._conn.commit()
+            return self.get_profile(int(cur.lastrowid))  # type: ignore[return-value]
+
+    def update_profile(self, profile_id: int, data: dict[str, Any]) -> dict[str, Any] | None:
+        existing = self.get_profile(profile_id)
+        if existing is None:
+            return None
+        now = utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE apn_profiles
+                SET name = ?, carrier = ?, apn = ?, pdp_type = ?, auth_type = ?,
+                    username = ?, password = ?, static_pdp_ip = ?, network_mode = ?,
+                    roaming_enabled = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    data.get("name", existing["name"]),
+                    data.get("carrier", existing["carrier"]),
+                    data.get("apn", existing["apn"]),
+                    data.get("pdp_type", existing["pdp_type"]),
+                    data.get("auth_type", existing["auth_type"]),
+                    data.get("username", existing["username"]),
+                    data.get("password", existing["password"]),
+                    data.get("static_pdp_ip", existing["static_pdp_ip"]),
+                    data.get("network_mode", existing["network_mode"]),
+                    1 if data.get("roaming_enabled", existing["roaming_enabled"]) else 0,
+                    now,
+                    profile_id,
+                ),
+            )
+            self._conn.commit()
+            return self.get_profile(profile_id)
+
+    def delete_profile(self, profile_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM apn_profiles WHERE id = ? AND is_active = 0",
+                (profile_id,),
+            )
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    def set_active_profile(self, profile_id: int) -> dict[str, Any] | None:
+        if self.get_profile(profile_id) is None:
+            return None
+        now = utc_now_iso()
+        with self._lock:
+            self._conn.execute("UPDATE apn_profiles SET is_active = 0")
+            self._conn.execute(
+                "UPDATE apn_profiles SET is_active = 1, updated_at = ? WHERE id = ?",
+                (now, profile_id),
+            )
+            self._conn.commit()
+            return self.get_profile(profile_id)
+
+    # ── Event Logs ────────────────────────────────────────────────────────
+    def add_log(
+        self,
+        level: str,
+        category: str,
+        message: str,
+        details: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        ts = utc_now_iso()
+        details_str = json.dumps(details or {}, ensure_ascii=False)
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO event_logs (timestamp, level, category, message, details_json)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (ts, level.upper(), category.upper(), message, details_str),
+            )
+            # Rolling retention: keep latest 2000 logs
+            self._conn.execute(
+                """
+                DELETE FROM event_logs
+                WHERE id NOT IN (SELECT id FROM event_logs ORDER BY id DESC LIMIT 2000)
+                """
+            )
+            self._conn.commit()
+            return {
+                "id": int(cur.lastrowid),
+                "timestamp": ts,
+                "level": level.upper(),
+                "category": category.upper(),
+                "message": message,
+                "details": details or {},
+            }
+
+    def list_logs(
+        self,
+        limit: int = 100,
+        category: str | None = None,
+        level: str | None = None,
+        search: str | None = None,
+    ) -> list[dict[str, Any]]:
+        clauses: list[str] = []
+        params: list[Any] = []
+        if category and category.upper() != "ALL":
+            clauses.append("category = ?")
+            params.append(category.upper())
+        if level and level.upper() != "ALL":
+            clauses.append("level = ?")
+            params.append(level.upper())
+        if search:
+            clauses.append("(message LIKE ? OR details_json LIKE ?)")
+            pattern = f"%{search}%"
+            params.extend([pattern, pattern])
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        sql = f"SELECT * FROM event_logs {where_sql} ORDER BY id DESC LIMIT ?"
+        params.append(max(1, min(limit, 500)))
+
+        with self._lock:
+            rows = self._conn.execute(sql, tuple(params)).fetchall()
+            result: list[dict[str, Any]] = []
+            for row in rows:
+                result.append(
+                    {
+                        "id": row["id"],
+                        "timestamp": row["timestamp"],
+                        "level": row["level"],
+                        "category": row["category"],
+                        "message": row["message"],
+                        "details": json.loads(row["details_json"] or "{}"),
+                    }
+                )
+            return result
+
+    def clear_logs(self) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM event_logs")
+            self._conn.commit()

@@ -1,0 +1,210 @@
+import React, { useState } from "react";
+import {
+  LayoutDashboard,
+  Cpu,
+  Network,
+  ShieldAlert,
+  Terminal,
+  Settings,
+  LogOut,
+  Globe,
+  Menu,
+  X,
+  Radio,
+  AlertTriangle,
+} from "lucide-react";
+import { useI18n } from "../i18n";
+import type { UserInfo } from "../api/client";
+
+export type PageId = "dashboard" | "sim" | "network" | "watchdog" | "console" | "settings";
+
+interface LayoutProps {
+  user: UserInfo;
+  activePage: PageId;
+  onSelectPage: (page: PageId) => void;
+  onLogout: () => void;
+  children: React.ReactNode;
+}
+
+export const Layout: React.FC<LayoutProps> = ({
+  user,
+  activePage,
+  onSelectPage,
+  onLogout,
+  children,
+}) => {
+  const { lang, setLang, t } = useI18n();
+  const [mobileOpen, setMobileOpen] = useState(false);
+
+  const navItems: { id: PageId; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
+    { id: "dashboard", label: t("navDashboard"), icon: LayoutDashboard },
+    { id: "sim", label: t("navSimApn"), icon: Cpu },
+    { id: "network", label: t("navNetwork"), icon: Network },
+    { id: "watchdog", label: t("navWatchdog"), icon: ShieldAlert },
+    { id: "console", label: t("navConsole"), icon: Terminal },
+    { id: "settings", label: t("navSettings"), icon: Settings },
+  ];
+
+  const handleNav = (id: PageId) => {
+    onSelectPage(id);
+    setMobileOpen(false);
+  };
+
+  return (
+    <div className="min-h-screen flex bg-slate-100/80">
+      {/* Sidebar Desktop */}
+      <aside className="hidden lg:flex lg:flex-col w-64 bg-slate-900 text-slate-100 shrink-0 sticky top-0 h-screen overflow-y-auto">
+        <div className="p-5 border-b border-slate-800">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-emerald-500/20 border border-emerald-500/40 flex items-center justify-center">
+              <Radio className="w-5 h-5 text-emerald-400" />
+            </div>
+            <div>
+              <h1 className="font-bold text-sm tracking-tight text-white leading-tight">
+                {t("appName")}
+              </h1>
+              <p className="text-[11px] text-slate-400">IRIV PiControl CM4</p>
+            </div>
+          </div>
+          <div className="mt-3">
+            <span
+              className={`inline-flex items-center gap-1.5 text-[11px] font-medium px-2.5 py-0.5 rounded-full ${
+                user.mode === "mock"
+                  ? "bg-amber-500/20 text-amber-300 border border-amber-500/30"
+                  : "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+              }`}
+            >
+              <span
+                className={`w-1.5 h-1.5 rounded-full ${
+                  user.mode === "mock" ? "bg-amber-400" : "bg-emerald-400"
+                }`}
+              />
+              {user.mode === "mock" ? t("mockModeBadge") : t("hardwareModeBadge")}
+            </span>
+          </div>
+        </div>
+
+        <nav className="flex-1 p-3 space-y-1">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activePage === item.id;
+            return (
+              <button
+                key={item.id}
+                onClick={() => handleNav(item.id)}
+                className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition cursor-pointer ${
+                  active
+                    ? "bg-emerald-600 text-white shadow-xs"
+                    : "text-slate-300 hover:bg-slate-800 hover:text-white"
+                }`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span>{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+
+        <div className="p-3 border-t border-slate-800 space-y-2">
+          <div className="flex items-center justify-between px-3 py-1.5 text-xs text-slate-400">
+            <span>Admin: {user.username}</span>
+            <button
+              onClick={() => setLang(lang === "th" ? "en" : "th")}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
+            >
+              <Globe className="w-3.5 h-3.5" />
+              {lang === "th" ? "TH" : "EN"}
+            </button>
+          </div>
+          <button
+            onClick={onLogout}
+            className="w-full flex items-center gap-2.5 px-3.5 py-2 rounded-xl text-sm text-slate-300 hover:bg-rose-950/60 hover:text-rose-200 transition cursor-pointer"
+          >
+            <LogOut className="w-4 h-4" />
+            <span>{t("logout")}</span>
+          </button>
+        </div>
+      </aside>
+
+      {/* Mobile Drawer */}
+      {mobileOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden flex">
+          <div className="fixed inset-0 bg-slate-950/60" onClick={() => setMobileOpen(false)} />
+          <div className="relative z-50 w-64 bg-slate-900 text-slate-100 flex flex-col">
+            <div className="p-4 flex items-center justify-between border-b border-slate-800">
+              <span className="font-bold text-sm">{t("appName")}</span>
+              <button onClick={() => setMobileOpen(false)} className="text-slate-400 hover:text-white">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <nav className="flex-1 p-3 space-y-1">
+              {navItems.map((item) => {
+                const Icon = item.icon;
+                const active = activePage === item.id;
+                return (
+                  <button
+                    key={item.id}
+                    onClick={() => handleNav(item.id)}
+                    className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-xl text-sm font-medium ${
+                      active ? "bg-emerald-600 text-white" : "text-slate-300 hover:bg-slate-800"
+                    }`}
+                  >
+                    <Icon className="w-4 h-4" />
+                    <span>{item.label}</span>
+                  </button>
+                );
+              })}
+            </nav>
+            <div className="p-3 border-t border-slate-800">
+              <button
+                onClick={onLogout}
+                className="w-full flex items-center gap-2 px-3 py-2 rounded-xl text-sm text-rose-300 hover:bg-rose-950/60"
+              >
+                <LogOut className="w-4 h-4" />
+                {t("logout")}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content */}
+      <div className="flex-1 flex flex-col min-w-0">
+        {/* Top Mobile Header */}
+        <header className="lg:hidden bg-white border-b border-slate-200 px-4 py-3 flex items-center justify-between sticky top-0 z-30">
+          <div className="flex items-center gap-2.5">
+            <button onClick={() => setMobileOpen(true)} className="p-1.5 rounded-lg hover:bg-slate-100">
+              <Menu className="w-5 h-5 text-slate-700" />
+            </button>
+            <span className="font-bold text-sm text-slate-900">{t("appName")}</span>
+          </div>
+          <button
+            onClick={() => setLang(lang === "th" ? "en" : "th")}
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 text-xs font-semibold text-slate-700"
+          >
+            <Globe className="w-3.5 h-3.5" />
+            {lang === "th" ? "ไทย / EN" : "EN / ไทย"}
+          </button>
+        </header>
+
+        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          {user.must_change_password && activePage !== "settings" && (
+            <div className="mb-5 flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm">
+              <div className="flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
+                <span>{t("defaultPasswordWarn")}</span>
+              </div>
+              <button
+                onClick={() => onSelectPage("settings")}
+                className="text-xs font-semibold px-3 py-1 rounded-lg bg-amber-200/80 hover:bg-amber-300/80 text-amber-950 shrink-0 cursor-pointer"
+              >
+                {t("navSettings")}
+              </button>
+            </div>
+          )}
+          {children}
+        </main>
+      </div>
+    </div>
+  );
+};

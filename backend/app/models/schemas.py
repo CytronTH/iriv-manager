@@ -1,0 +1,208 @@
+"""Pydantic request/response schemas for IRIV Pi Cellular Manager."""
+
+from __future__ import annotations
+
+import ipaddress
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field, field_validator
+
+
+# ── Auth ──────────────────────────────────────────────────────────────────────
+class LoginRequest(BaseModel):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(min_length=1, max_length=128)
+
+
+class UserInfo(BaseModel):
+    username: str
+    must_change_password: bool = False
+    mode: Literal["hardware", "mock"] = "mock"
+
+
+class ChangePasswordRequest(BaseModel):
+    current_password: str = Field(min_length=1, max_length=128)
+    new_password: str = Field(min_length=6, max_length=128)
+
+
+# ── SIM & Profiles ────────────────────────────────────────────────────────────
+class SimUnlockRequest(BaseModel):
+    pin: str = Field(min_length=4, max_length=8, pattern=r"^\d{4,8}$")
+
+
+class SimPinLockRequest(BaseModel):
+    enabled: bool
+    pin: str = Field(min_length=4, max_length=8, pattern=r"^\d{4,8}$")
+
+
+class SimChangePinRequest(BaseModel):
+    old_pin: str = Field(min_length=4, max_length=8, pattern=r"^\d{4,8}$")
+    new_pin: str = Field(min_length=4, max_length=8, pattern=r"^\d{4,8}$")
+
+
+class ApnProfileBase(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    carrier: str = Field(default="", max_length=64)
+    apn: str = Field(min_length=1, max_length=100)
+    pdp_type: Literal["IP", "IPV6", "IPV4V6"] = "IP"
+    auth_type: Literal["NONE", "PAP", "CHAP"] = "NONE"
+    username: str = Field(default="", max_length=64)
+    password: str = Field(default="", max_length=64)
+    static_pdp_ip: str = Field(default="", max_length=64)
+    network_mode: Literal["AUTO", "LTE", "WCDMA"] = "AUTO"
+    roaming_enabled: bool = False
+
+    @field_validator("apn")
+    @classmethod
+    def validate_apn(cls, v: str) -> str:
+        v = v.strip()
+        if any(ch in v for ch in ('"', "\r", "\n", " ")):
+            raise ValueError("APN must not contain quotes, spaces, or newlines")
+        return v
+
+    @field_validator("static_pdp_ip")
+    @classmethod
+    def validate_static_pdp_ip(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            return ""
+        # Validate IPv4 or IPv6
+        ipaddress.ip_address(v)
+        return v
+
+
+class ApnProfileCreate(ApnProfileBase):
+    pass
+
+
+class ApnProfileUpdate(ApnProfileBase):
+    pass
+
+
+class ApnProfileOut(ApnProfileBase):
+    id: int
+    is_preset: bool
+    is_active: bool
+    created_at: str
+    updated_at: str
+
+
+class ApplyStepResult(BaseModel):
+    step: str
+    command: str | None = None
+    ok: bool
+    detail: str = ""
+
+
+class ProfileApplyResponse(BaseModel):
+    ok: bool
+    profile: ApnProfileOut
+    steps: list[ApplyStepResult]
+    assigned_ip: str | None = None
+
+
+# ── Network & Routing ─────────────────────────────────────────────────────────
+class NetworkConfigUpdate(BaseModel):
+    cellular_interface: str = Field(default="usb0", min_length=2, max_length=32, pattern=r"^[a-zA-Z0-9._-]+$")
+    ip_mode: Literal["dhcp", "static"] = "dhcp"
+    static_ip: str = ""
+    prefix_length: int = Field(default=24, ge=8, le=32)
+    gateway: str = ""
+    dns_primary: str = ""
+    dns_secondary: str = ""
+    routing_mode: Literal["eth_primary", "cellular_primary", "custom"] = "eth_primary"
+    eth_interface: str = Field(default="eth0", min_length=2, max_length=32, pattern=r"^[a-zA-Z0-9._-]+$")
+    eth_metric: int = Field(default=100, ge=10, le=2000)
+    cellular_metric: int = Field(default=400, ge=10, le=2000)
+
+    @field_validator("static_ip", "gateway", "dns_primary", "dns_secondary")
+    @classmethod
+    def validate_optional_ipv4(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            return ""
+        ipaddress.IPv4Address(v)
+        return v
+
+
+class UsbModeRequest(BaseModel):
+    mode: Literal["ECM", "QMI", "MBIM", "RNDIS"]
+    reboot_now: bool = True
+
+
+# ── Watchdog ──────────────────────────────────────────────────────────────────
+class WatchdogConfigUpdate(BaseModel):
+    enabled: bool = True
+    interval_seconds: int = Field(default=30, ge=10, le=3600)
+    ping_targets: list[str] = Field(default_factory=lambda: ["8.8.8.8", "1.1.1.1"], min_length=1, max_length=5)
+    ping_timeout_seconds: int = Field(default=4, ge=1, le=20)
+    fail_threshold: int = Field(default=3, ge=1, le=20)
+    enable_interface_bounce: bool = True
+    enable_soft_reset: bool = True
+    enable_hard_reset: bool = True
+    hard_reset_cooldown_seconds: int = Field(default=300, ge=30, le=7200)
+
+    @field_validator("ping_targets")
+    @classmethod
+    def validate_targets(cls, targets: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for t in targets:
+            t = t.strip()
+            if not t:
+                continue
+            if any(c in t for c in (";", "|", "&", "`", "$", " ", "\n", "\r")):
+                raise ValueError(f"Invalid ping target: {t}")
+            cleaned.append(t)
+        if not cleaned:
+            raise ValueError("At least one valid ping target is required")
+        return cleaned
+
+
+# ── Console & Diagnostics ─────────────────────────────────────────────────────
+class ATCommandRequest(BaseModel):
+    command: str = Field(min_length=1, max_length=256)
+    timeout: float = Field(default=5.0, ge=0.5, le=30.0)
+
+
+class PingTestRequest(BaseModel):
+    target: str = Field(default="8.8.8.8", min_length=1, max_length=128)
+    count: int = Field(default=4, ge=1, le=10)
+    interface: str | None = None
+
+    @field_validator("target")
+    @classmethod
+    def validate_target(cls, v: str) -> str:
+        v = v.strip()
+        if any(c in v for c in (";", "|", "&", "`", "$", " ", "\n", "\r")):
+            raise ValueError("Invalid host/IP")
+        return v
+
+
+class DnsTestRequest(BaseModel):
+    hostname: str = Field(default="google.com", min_length=1, max_length=128)
+
+
+# ── Hardware Settings ─────────────────────────────────────────────────────────
+class HardwareSettingsUpdate(BaseModel):
+    serial_port: str = Field(default="auto", min_length=1, max_length=64)
+    serial_baudrate: int = Field(default=115200, ge=9600, le=921600)
+    driver_override: Literal["auto", "quectel", "simcom", "generic"] = "auto"
+    gpio_chip: str = Field(default="gpiochip0", min_length=1, max_length=32)
+    gpio_pin: int = Field(default=6, ge=0, le=53)
+    gpio_pulse_seconds: float = Field(default=3.0, ge=0.5, le=15.0)
+
+
+# ── Simulator Controls (Mock Mode Only) ───────────────────────────────────────
+class SimulatorUpdateRequest(BaseModel):
+    sim_state: Literal["READY", "SIM PIN", "SIM PUK", "NOT INSERTED"] | None = None
+    signal_preset: Literal["EXCELLENT", "GOOD", "FAIR", "POOR", "NO_SIGNAL"] | None = None
+    simulate_outage: bool | None = None
+    carrier: str | None = None
+    assigned_ip: str | None = None
+    eth_connected: bool | None = None
+
+
+class GenericActionResponse(BaseModel):
+    ok: bool
+    message: str
+    data: dict[str, Any] = Field(default_factory=dict)

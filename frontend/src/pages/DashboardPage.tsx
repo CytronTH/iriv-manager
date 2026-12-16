@@ -1,0 +1,358 @@
+import React, { useCallback, useEffect, useState } from "react";
+import {
+  RefreshCw,
+  Power,
+  RotateCcw,
+  Cpu,
+  Activity,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Clock,
+  Lock,
+} from "lucide-react";
+import { api, type FullStatus } from "../api/client";
+import { SignalGauge } from "../components/SignalGauge";
+import { SimulatorBar } from "../components/SimulatorBar";
+import type { PageId } from "../components/Layout";
+import { useI18n } from "../i18n";
+
+function formatBytes(bytes: number): string {
+  if (!bytes) return "0 B";
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let val = bytes;
+  let i = 0;
+  while (val >= 1024 && i < units.length - 1) {
+    val /= 1024;
+    i += 1;
+  }
+  return `${val.toFixed(i === 0 ? 0 : 2)} ${units[i]}`;
+}
+
+function formatUptime(sec: number): string {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const s = sec % 60;
+  if (h > 0) return `${h}h ${m}m ${s}s`;
+  if (m > 0) return `${m}m ${s}s`;
+  return `${s}s`;
+}
+
+export const DashboardPage: React.FC<{
+  onNavigate: (page: PageId) => void;
+  notify: (type: "success" | "error" | "warn", msg: string) => void;
+}> = ({ onNavigate, notify }) => {
+  const { t } = useI18n();
+  const [status, setStatus] = useState<FullStatus | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [actionBusy, setActionBusy] = useState<string | null>(null);
+
+  const loadStatus = useCallback(async () => {
+    try {
+      const data = await api.getStatus();
+      setStatus(data);
+    } catch (e) {
+      notify("error", e instanceof Error ? e.message : "Failed to load status");
+    } finally {
+      setLoading(false);
+    }
+  }, [notify]);
+
+  useEffect(() => {
+    loadStatus();
+    const timer = setInterval(loadStatus, 3500);
+    return () => clearInterval(timer);
+  }, [loadStatus]);
+
+  const runAction = async (kind: "connect" | "reboot" | "hard") => {
+    if (kind === "hard" && !window.confirm(t("confirmHardReset"))) return;
+    setActionBusy(kind);
+    try {
+      const res =
+        kind === "connect"
+          ? await api.connectActive()
+          : kind === "reboot"
+          ? await api.softReboot()
+          : await api.hardResetGpio();
+      notify(res.ok ? "success" : "error", res.message);
+      await loadStatus();
+    } catch (e) {
+      notify("error", e instanceof Error ? e.message : "Action failed");
+    } finally {
+      setActionBusy(null);
+    }
+  };
+
+  if (loading && !status) {
+    return <div className="text-sm text-slate-500 py-12 text-center">{t("loading")}</div>;
+  }
+  if (!status) return null;
+
+  const stateMeta = (() => {
+    switch (status.connection_state) {
+      case "CONNECTED":
+        return { label: t("stateConnected"), dot: "bg-emerald-500", badge: "bg-emerald-50 text-emerald-700 border-emerald-200" };
+      case "SEARCHING":
+        return { label: t("stateSearching"), dot: "bg-sky-500 animate-pulse", badge: "bg-sky-50 text-sky-700 border-sky-200" };
+      case "SIM_LOCKED":
+        return { label: t("stateSimLocked"), dot: "bg-amber-500", badge: "bg-amber-50 text-amber-800 border-amber-200" };
+      case "NO_SIM":
+        return { label: t("stateNoSim"), dot: "bg-rose-500", badge: "bg-rose-50 text-rose-700 border-rose-200" };
+      case "MODEM_OFFLINE":
+        return { label: t("stateOffline"), dot: "bg-rose-600", badge: "bg-rose-50 text-rose-700 border-rose-200" };
+      default:
+        return { label: t("stateDisconnected"), dot: "bg-slate-400", badge: "bg-slate-100 text-slate-700 border-slate-200" };
+    }
+  })();
+
+  const routingLabel =
+    status.routing_mode === "cellular_primary"
+      ? t("routingCellPrimary")
+      : status.routing_mode === "custom"
+      ? t("routingCustom")
+      : t("routingEthPrimary");
+
+  return (
+    <div>
+      {status.mode === "mock" && <SimulatorBar onChanged={loadStatus} notify={notify} />}
+
+      {status.connection_state === "SIM_LOCKED" && (
+        <div className="mb-5 flex items-center justify-between gap-3 bg-amber-50 border border-amber-300 rounded-2xl p-4 text-amber-950">
+          <div className="flex items-center gap-2.5 text-sm font-medium">
+            <Lock className="w-5 h-5 text-amber-600 shrink-0" />
+            <span>{t("simPinLockedBanner")}</span>
+          </div>
+          <button
+            onClick={() => onNavigate("sim")}
+            className="px-3.5 py-1.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shrink-0 cursor-pointer"
+          >
+            {t("unlockSimBtn")}
+          </button>
+        </div>
+      )}
+
+      {/* Hero Connection Overview Card */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs mb-6">
+        <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4 pb-5 border-b border-slate-100">
+          <div>
+            <div className="flex flex-wrap items-center gap-3">
+              <h2 className="text-lg font-bold text-slate-900">{t("connOverview")}</h2>
+              <span className={`inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-semibold border ${stateMeta.badge}`}>
+                <span className={`w-2 h-2 rounded-full ${stateMeta.dot}`} />
+                {stateMeta.label}
+              </span>
+            </div>
+            <p className="text-xs text-slate-500 mt-1">
+              {status.modem.manufacturer} {status.modem.model} • {status.modem.port}
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              disabled={actionBusy !== null}
+              onClick={() => runAction("connect")}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${actionBusy === "connect" ? "animate-spin" : ""}`} />
+              {t("btnReconnect")}
+            </button>
+            <button
+              disabled={actionBusy !== null}
+              onClick={() => runAction("reboot")}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              {t("btnSoftReboot")}
+            </button>
+            <button
+              disabled={actionBusy !== null}
+              onClick={() => runAction("hard")}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+            >
+              <Power className="w-3.5 h-3.5" />
+              {t("btnHardReset")}
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4 pt-5">
+          <div>
+            <p className="text-xs text-slate-500">{t("cellularIp")}</p>
+            <p className="font-mono text-base font-bold text-slate-900 mt-0.5">
+              {status.cellular_ip || "--"}
+            </p>
+            <p className="text-[11px] text-slate-400 font-mono">
+              {status.cellular_interface?.name || "usb0"} ({status.cellular_interface?.ip_mode?.toUpperCase() || "DHCP"})
+            </p>
+          </div>
+
+          <div>
+            <p className="text-xs text-slate-500">{t("pdpIp")}</p>
+            <p className="font-mono text-sm font-semibold text-slate-800 mt-1">
+              {status.pdp_ip || "--"}
+            </p>
+          </div>
+
+          <div>
+            <p className="text-xs text-slate-500">{t("carrier")}</p>
+            <p className="text-sm font-semibold text-slate-900 mt-1">
+              {status.network_registration.operator || "--"}
+            </p>
+            <p className="text-[11px] text-slate-400">{status.network_registration.registration}</p>
+          </div>
+
+          <div>
+            <p className="text-xs text-slate-500">{t("networkTech")}</p>
+            <p className="text-sm font-semibold text-slate-900 mt-1">{status.signal.rat || "--"}</p>
+            <p className="text-[11px] text-slate-400 font-mono">{status.signal.band || "--"}</p>
+          </div>
+
+          <div>
+            <p className="text-xs text-slate-500">{t("activeProfile")}</p>
+            <p className="text-sm font-semibold text-emerald-700 mt-1 truncate">
+              {status.active_profile?.name || "--"}
+            </p>
+            <p className="text-[11px] text-slate-400 font-mono truncate">
+              APN: {status.active_profile?.apn || "--"}
+            </p>
+          </div>
+
+          <div>
+            <p className="text-xs text-slate-500">{t("uptime")}</p>
+            <p className="font-mono text-sm font-semibold text-slate-900 mt-1 flex items-center gap-1">
+              <Clock className="w-3.5 h-3.5 text-slate-400" />
+              {formatUptime(status.uptime_seconds)}
+            </p>
+          </div>
+        </div>
+      </div>
+
+      {/* Main 2-column grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-6">
+        <div className="lg:col-span-7">
+          <SignalGauge signal={status.signal} />
+        </div>
+
+        <div className="lg:col-span-5 flex flex-col gap-6">
+          {/* SIM & Modem Identity */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
+            <div className="flex items-center gap-2 mb-3.5">
+              <Cpu className="w-5 h-5 text-slate-700" />
+              <h3 className="font-semibold text-slate-900">{t("simModemTitle")}</h3>
+            </div>
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
+              <div>
+                <dt className="text-slate-500">{t("simState")}</dt>
+                <dd className="font-mono font-semibold text-slate-900 mt-0.5">{status.sim.state}</dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">{t("usbMode")}</dt>
+                <dd className="font-mono font-semibold text-slate-900 mt-0.5">{status.modem.usb_mode}</dd>
+              </div>
+              <div className="col-span-2">
+                <dt className="text-slate-500">ICCID</dt>
+                <dd className="font-mono text-slate-800 mt-0.5 break-all">{status.sim.iccid || "--"}</dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">IMEI</dt>
+                <dd className="font-mono text-slate-800 mt-0.5">{status.modem.imei || "--"}</dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">IMSI</dt>
+                <dd className="font-mono text-slate-800 mt-0.5">{status.sim.imsi || "--"}</dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">{t("firmware")}</dt>
+                <dd className="font-mono text-slate-800 mt-0.5 truncate">{status.modem.firmware || "--"}</dd>
+              </div>
+              <div>
+                <dt className="text-slate-500">{t("driver")}</dt>
+                <dd className="font-mono text-slate-800 mt-0.5 uppercase">{status.modem.driver}</dd>
+              </div>
+            </dl>
+          </div>
+
+          {/* Traffic & Failover Summary */}
+          <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
+            <div className="flex items-center gap-2 mb-3.5">
+              <Activity className="w-5 h-5 text-sky-600" />
+              <h3 className="font-semibold text-slate-900">{t("trafficRoutingTitle")}</h3>
+            </div>
+            <div className="grid grid-cols-2 gap-3 mb-3">
+              <div className="bg-slate-50 rounded-xl p-3 border border-slate-100">
+                <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                  <ArrowDownLeft className="w-3.5 h-3.5 text-emerald-600" />
+                  {t("receivedData")}
+                </div>
+                <p className="font-mono text-sm font-bold text-slate-900 mt-1">
+                  {formatBytes(status.cellular_interface?.rx_bytes || 0)}
+                </p>
+              </div>
+              <div className="bg-slate-50 rounded-xl p-3 border border-slate-100">
+                <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                  <ArrowUpRight className="w-3.5 h-3.5 text-sky-600" />
+                  {t("transmittedData")}
+                </div>
+                <p className="font-mono text-sm font-bold text-slate-900 mt-1">
+                  {formatBytes(status.cellular_interface?.tx_bytes || 0)}
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-between text-xs pt-2 border-t border-slate-100">
+              <span className="text-slate-500">{t("routingModeLabel")}</span>
+              <span className="font-semibold text-slate-800">{routingLabel}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Recent Events */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="font-semibold text-slate-900">{t("recentEvents")}</h3>
+          <button
+            onClick={() => onNavigate("watchdog")}
+            className="text-xs font-semibold text-emerald-700 hover:underline cursor-pointer"
+          >
+            {t("navWatchdog")} →
+          </button>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="text-left text-slate-500 border-b border-slate-100">
+                <th className="py-2 pr-3 font-medium">Time</th>
+                <th className="py-2 pr-3 font-medium">Level</th>
+                <th className="py-2 pr-3 font-medium">Category</th>
+                <th className="py-2 font-medium">Message</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {status.recent_logs.map((log) => (
+                <tr key={log.id}>
+                  <td className="py-2 pr-3 font-mono text-slate-500 whitespace-nowrap">
+                    {new Date(log.timestamp).toLocaleTimeString()}
+                  </td>
+                  <td className="py-2 pr-3">
+                    <span
+                      className={`px-2 py-0.5 rounded-full font-semibold text-[10px] ${
+                        log.level === "ERROR"
+                          ? "bg-rose-100 text-rose-700"
+                          : log.level === "WARN"
+                          ? "bg-amber-100 text-amber-800"
+                          : "bg-slate-100 text-slate-700"
+                      }`}
+                    >
+                      {log.level}
+                    </span>
+                  </td>
+                  <td className="py-2 pr-3 font-mono text-slate-600">{log.category}</td>
+                  <td className="py-2 text-slate-800">{log.message}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </div>
+  );
+};

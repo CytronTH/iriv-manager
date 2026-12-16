@@ -1,0 +1,18 @@
+[Unit]
+Description=IRIV Pi Cellular Manager Web Service
+After=network-online.target NetworkManager.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/iriv-cellular-manager/backend
+EnvironmentFile=-/etc/iriv-cellular-manager.env
+ExecStart=/opt/iriv-cellular-manager/venv/bin/uvicorn app.main:app --host ${PICM_HOST} --port ${PICM_PORT}
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
