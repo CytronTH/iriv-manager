@@ -30,17 +30,15 @@
 
 ## การติดตั้งบน IRIV PiControl (Raspberry Pi OS)
 
-1. Build หน้าเว็บ Frontend เป็น Static Bundle (ไฟล์จะถูกวางที่ `backend/static/` เพื่อให้ FastAPI เสิร์ฟจากพอร์ตเดียวโดยไม่ต้องติดตั้ง Node.js บน Pi):
-   ```bash
-   cd frontend
-   npm install
-   npm run build
-   ```
+*(ไม่ต้องติดตั้ง Node.js บน Raspberry Pi เพราะ Repo มีไฟล์ Frontend ที่ Build แล้วที่ `backend/static/` มาพร้อมใช้งานทันที)*
 
-2. รันสคริปต์ติดตั้งบน **IRIV PiControl**:
+1. Clone โปรเจกต์และรันสคริปต์ติดตั้งบน **IRIV PiControl**:
    ```bash
+   git clone https://github.com/CytronTH/iriv-manager.git
+   cd iriv-manager
    sudo bash deploy/install.sh --port 8080
    ```
+   *(เฉพาะกรณีที่แก้ไขโค้ด Frontend เอง ให้รัน `cd frontend && npm install && npm run build` บนเครื่องพัฒนาที่มี Node.js 20+ ก่อน deploy)*
    สคริปต์จะติดตั้งและตั้งค่าให้อัตโนมัติ:
    - ติดตั้ง `python3-venv` และ `gpiod`
    - เพิ่ม `gpio=6=op,dh` ใน `/boot/firmware/config.txt` (หรือ `/boot/config.txt`) เพื่อเปิดไฟเลี้ยง Mini PCIe ตอนบูต

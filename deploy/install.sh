@@ -74,11 +74,11 @@ mkdir -p "${INSTALL_DIR}/data"
 if [[ ! -f "${INSTALL_DIR}/backend/static/index.html" ]]; then
   echo "WARNING: Prebuilt frontend static bundle not found at backend/static/index.html."
   if command -v npm >/dev/null 2>&1 && [[ -d "${SRC_DIR}/frontend" ]]; then
-    echo "Building frontend bundle with npm..."
-    (cd "${SRC_DIR}/frontend" && npm ci && npm run build)
+    echo "Building frontend bundle with npm (fresh install for Linux ARM compatibility)..."
+    (cd "${SRC_DIR}/frontend" && rm -rf node_modules package-lock.json && npm install && npm run build)
     cp -r "${SRC_DIR}/backend/static" "${INSTALL_DIR}/backend/static"
   else
-    echo "Build the frontend first on your dev machine (`cd frontend && npm install && npm run build`) before deploying."
+    echo "Build the frontend first on your dev machine (cd frontend && npm install && npm run build) before deploying."
   fi
 fi
 
