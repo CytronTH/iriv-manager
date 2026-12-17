@@ -10,6 +10,7 @@ from fastapi import Depends, HTTPException, Request, status
 from app.config import AppConfig
 from app.core.security import COOKIE_NAME, LoginRateLimiter, decode_access_token
 from app.database import Database
+from app.modules.cellular.board_network_service import BoardNetworkService
 from app.modules.cellular.gpio_power import GpioPowerController
 from app.modules.cellular.modem_service import ModemService
 from app.modules.cellular.network_manager import NetworkManagerAdapter
@@ -25,6 +26,7 @@ class AppContainer:
     db: Database
     system: SystemService
     network: NetworkManagerAdapter
+    board_network: BoardNetworkService
     gpio: GpioPowerController
     modem: ModemService
     watchdog: WatchdogService

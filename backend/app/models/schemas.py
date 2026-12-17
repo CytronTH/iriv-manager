@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import ipaddress
+import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
@@ -129,6 +130,239 @@ class NetworkConfigUpdate(BaseModel):
 class UsbModeRequest(BaseModel):
     mode: Literal["ECM", "QMI", "MBIM", "RNDIS"]
     reboot_now: bool = True
+
+
+_MAC_RE = re.compile(r"^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$")
+_LEASE_RE = re.compile(r"^\d+[smhd]$", re.IGNORECASE)
+
+
+class WanPriorityItem(BaseModel):
+    interface: str = Field(min_length=2, max_length=32, pattern=r"^[a-zA-Z0-9._-]+$")
+    enabled: bool = True
+    custom_metric: int = Field(default=100, ge=10, le=2000)
+
+
+class WanPriorityUpdate(BaseModel):
+    wan_priority: list[WanPriorityItem] = Field(min_length=1, max_length=16)
+    use_custom_metrics: bool = False
+
+    @field_validator("wan_priority")
+    @classmethod
+    def validate_unique_interfaces(cls, items: list[WanPriorityItem]) -> list[WanPriorityItem]:
+        seen: set[str] = set()
+        for item in items:
+            if item.interface in seen:
+                raise ValueError(f"Duplicate interface in WAN priority list: {item.interface}")
+            seen.add(item.interface)
+        return items
+
+
+class StaticRouteCreate(BaseModel):
+    destination: str = Field(min_length=3, max_length=43)
+    gateway: str = ""
+    interface: str = Field(min_length=2, max_length=32, pattern=r"^[a-zA-Z0-9._-]+$")
+    metric: int = Field(default=100, ge=1, le=9999)
+    comment: str = Field(default="", max_length=120)
+
+    @field_validator("destination")
+    @classmethod
+    def validate_destination_cidr(cls, v: str) -> str:
+        v = v.strip()
+        if v.lower() == "default":
+            raise ValueError("Use WAN Priority for default routes instead of Static Routes")
+        net = ipaddress.IPv4Network(v, strict=False)
+        return str(net)
+
+    @field_validator("gateway")
+    @classmethod
+    def validate_optional_gateway(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            return ""
+        ipaddress.IPv4Address(v)
+        return v
+
+
+class DhcpReservationItem(BaseModel):
+    mac: str = Field(min_length=17, max_length=17)
+    ip: str = Field(min_length=7, max_length=15)
+    hostname: str = Field(default="", max_length=63)
+
+    @field_validator("mac")
+    @classmethod
+    def validate_mac(cls, v: str) -> str:
+        v = v.strip().lower().replace("-", ":")
+        if not _MAC_RE.match(v):
+            raise ValueError("Invalid MAC address format (expected AA:BB:CC:DD:EE:FF)")
+        return v
+
+    @field_validator("ip")
+    @classmethod
+    def validate_ip(cls, v: str) -> str:
+        v = v.strip()
+        ipaddress.IPv4Address(v)
+        return v
+
+    @field_validator("hostname")
+    @classmethod
+    def validate_hostname(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            return ""
+        if not re.match(r"^[a-zA-Z0-9._-]+$", v):
+            raise ValueError("Hostname may only contain letters, numbers, dots, underscores, and hyphens")
+        return v
+
+
+class DhcpServerConfig(BaseModel):
+    gateway_ip: str = Field(min_length=7, max_length=15)
+    prefix_length: int = Field(default=24, ge=8, le=30)
+    range_start: str = Field(min_length=7, max_length=15)
+    range_end: str = Field(min_length=7, max_length=15)
+    lease_time: str = Field(default="12h", min_length=2, max_length=12)
+    dns_servers: list[str] = Field(default_factory=lambda: ["8.8.8.8", "1.1.1.1"], max_length=4)
+    internet_mode: Literal["isolated", "auto_wan", "pin_wan"] = "isolated"
+    pinned_wan: str = Field(default="", max_length=32)
+    reservations: list[DhcpReservationItem] = Field(default_factory=list, max_length=64)
+
+    @field_validator("gateway_ip", "range_start", "range_end")
+    @classmethod
+    def validate_ipv4_required(cls, v: str) -> str:
+        v = v.strip()
+        ipaddress.IPv4Address(v)
+        return v
+
+    @field_validator("lease_time")
+    @classmethod
+    def validate_lease_time(cls, v: str) -> str:
+        v = v.strip().lower()
+        if v == "infinite":
+            return v
+        if not _LEASE_RE.match(v):
+            raise ValueError("Lease time must look like '12h', '24h', '30m', '7d', or 'infinite'")
+        return v
+
+    @field_validator("dns_servers")
+    @classmethod
+    def validate_dns_list(cls, items: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in items:
+            s = item.strip()
+            if not s:
+                continue
+            ipaddress.IPv4Address(s)
+            if s not in cleaned:
+                cleaned.append(s)
+        return cleaned
+
+    @field_validator("pinned_wan")
+    @classmethod
+    def validate_pinned_wan(cls, v: str) -> str:
+        v = v.strip()
+        if v and not re.match(r"^[a-zA-Z0-9._-]+$", v):
+            raise ValueError("Invalid pinned WAN interface name")
+        return v
+
+    @model_validator(mode="after")
+    def validate_dhcp_subnet(self) -> "DhcpServerConfig":
+        gw = ipaddress.IPv4Address(self.gateway_ip)
+        iface_net = ipaddress.IPv4Interface(f"{self.gateway_ip}/{self.prefix_length}")
+        network = iface_net.network
+        if gw == network.network_address or gw == network.broadcast_address:
+            raise ValueError("Gateway IP cannot be the network or broadcast address")
+
+        start = ipaddress.IPv4Address(self.range_start)
+        end = ipaddress.IPv4Address(self.range_end)
+        if start not in network or end not in network:
+            raise ValueError(f"DHCP range ({start} - {end}) must be inside subnet {network}")
+        if start == network.network_address or end == network.broadcast_address:
+            raise ValueError("DHCP range cannot include network or broadcast address")
+        if start > end:
+            raise ValueError("DHCP range_start must be less than or equal to range_end")
+        if start <= gw <= end:
+            raise ValueError("DHCP range must not overlap with the Gateway IP")
+
+        seen_macs: set[str] = set()
+        seen_ips: set[str] = set()
+        for res in self.reservations:
+            res_ip = ipaddress.IPv4Address(res.ip)
+            if res_ip not in network or res_ip == gw or res_ip in (network.network_address, network.broadcast_address):
+                raise ValueError(f"Reservation IP {res.ip} must be a valid host inside {network} and not equal to gateway")
+            if res.mac in seen_macs:
+                raise ValueError(f"Duplicate MAC address in reservations: {res.mac}")
+            if res.ip in seen_ips:
+                raise ValueError(f"Duplicate IP address in reservations: {res.ip}")
+            seen_macs.add(res.mac)
+            seen_ips.add(res.ip)
+
+        if self.internet_mode == "pin_wan" and not self.pinned_wan:
+            raise ValueError("pinned_wan interface is required when internet_mode is 'pin_wan'")
+        return self
+
+
+class InterfaceConfigUpdate(BaseModel):
+    mode: Literal["dhcp_client", "static", "router"] = "dhcp_client"
+    static_ip: str = ""
+    prefix_length: int = Field(default=24, ge=8, le=32)
+    gateway: str = ""
+    dns_servers: list[str] = Field(default_factory=lambda: ["8.8.8.8", "1.1.1.1"], max_length=4)
+    dhcp: DhcpServerConfig | None = None
+
+    @field_validator("static_ip", "gateway")
+    @classmethod
+    def validate_opt_ipv4(cls, v: str) -> str:
+        v = v.strip()
+        if not v:
+            return ""
+        ipaddress.IPv4Address(v)
+        return v
+
+    @field_validator("dns_servers")
+    @classmethod
+    def validate_dns_servers(cls, items: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in items:
+            s = item.strip()
+            if not s:
+                continue
+            ipaddress.IPv4Address(s)
+            if s not in cleaned:
+                cleaned.append(s)
+        return cleaned
+
+    @model_validator(mode="after")
+    def validate_mode_requirements(self) -> "InterfaceConfigUpdate":
+        if self.mode == "static" and not self.static_ip:
+            raise ValueError("static_ip is required when mode is 'static'")
+        if self.mode == "router" and self.dhcp is None:
+            raise ValueError("dhcp configuration is required when mode is 'router'")
+        return self
+
+
+class WifiConfigUpdate(BaseModel):
+    interface: str = Field(default="wlan0", min_length=2, max_length=32, pattern=r"^[a-zA-Z0-9._-]+$")
+    mode: Literal["ap", "client", "disabled"] = "ap"
+    ap_ssid: str = Field(default="iriv", max_length=32)
+    ap_password: str = Field(default="iriv1234", max_length=63)
+    ap_band: Literal["bg", "a"] = "bg"
+    ap_channel: int = Field(default=6, ge=1, le=165)
+    ap_dhcp: DhcpServerConfig | None = None
+    client_ssid: str = Field(default="", max_length=32)
+    client_password: str = Field(default="", max_length=63)
+
+    @model_validator(mode="after")
+    def validate_wifi_mode(self) -> "WifiConfigUpdate":
+        if self.mode == "ap":
+            if not self.ap_ssid.strip():
+                raise ValueError("AP SSID is required in Access Point mode")
+            if self.ap_password and len(self.ap_password) < 8:
+                raise ValueError("WPA2 AP password must be at least 8 characters (or blank for open network)")
+            if self.ap_dhcp is None:
+                raise ValueError("ap_dhcp configuration is required in Access Point mode")
+        elif self.mode == "client":
+            if not self.client_ssid.strip():
+                raise ValueError("Target Wi-Fi SSID is required in Client mode")
+        return self
 
 
 # ── Watchdog ──────────────────────────────────────────────────────────────────

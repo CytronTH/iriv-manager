@@ -16,6 +16,7 @@ from app.api.deps import AppContainer, get_container
 from app.config import AppConfig, load_config
 from app.core.security import LoginRateLimiter
 from app.database import Database
+from app.modules.cellular.board_network_service import BoardNetworkService
 from app.modules.cellular.gpio_power import GpioPowerController
 from app.modules.cellular.modem_service import ModemService
 from app.modules.cellular.network_manager import NetworkManagerAdapter
@@ -56,6 +57,7 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
     system_svc = SystemService(mode=cfg.mode)
     network_mgr = NetworkManagerAdapter(mock=is_mock)
     network_mgr.sync_config(net_cfg)
+    board_network_svc = BoardNetworkService(db=db, network=network_mgr, mode=cfg.mode)
 
     gpio_ctrl = GpioPowerController(
         chip=hw.get("gpio_chip", cfg.gpio_chip),
@@ -79,6 +81,7 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
         db=db,
         system=system_svc,
         network=network_mgr,
+        board_network=board_network_svc,
         gpio=gpio_ctrl,
         modem=modem_svc,
         watchdog=watchdog_svc,
@@ -90,6 +93,7 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         db.add_log("INFO", "SYSTEM", f"IRIV Manager started (mode={cfg.mode})")
+        await board_network_svc.restore_saved_state()
         if start_watchdog:
             watchdog_svc.start()
         try:
@@ -98,6 +102,7 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
             await tunnel_svc.stop(reason="IRIV Manager shutting down")
             await terminal_mgr.close_all()
             await watchdog_svc.stop()
+            await board_network_svc.shutdown()
             await modem_svc.transport.close()
             db.close()
 

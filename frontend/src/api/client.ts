@@ -74,6 +74,134 @@ export interface NetworkConfig {
   cellular_metric: number;
 }
 
+export interface WanPriorityItem {
+  interface: string;
+  enabled: boolean;
+  custom_metric: number;
+}
+
+export interface WanPlanEntry {
+  key: string;
+  interface: string;
+  rank: number;
+  enabled: boolean;
+  configured_enabled: boolean;
+  blocked_reason: string;
+  metric: number;
+}
+
+export interface StaticRouteEntry {
+  id: string;
+  destination: string;
+  gateway: string;
+  interface: string;
+  metric: number;
+  comment: string;
+}
+
+export interface DhcpReservation {
+  mac: string;
+  ip: string;
+  hostname: string;
+}
+
+export interface DhcpServerConfig {
+  gateway_ip: string;
+  prefix_length: number;
+  range_start: string;
+  range_end: string;
+  lease_time: string;
+  dns_servers: string[];
+  internet_mode: "isolated" | "auto_wan" | "pin_wan";
+  pinned_wan: string;
+  reservations: DhcpReservation[];
+}
+
+export interface InterfacePortConfig {
+  mode: "dhcp_client" | "static" | "router";
+  static_ip: string;
+  prefix_length: number;
+  gateway: string;
+  dns_servers: string[];
+  dhcp?: DhcpServerConfig | null;
+}
+
+export interface WifiConfig {
+  interface: string;
+  mode: "ap" | "client" | "disabled";
+  ap_ssid: string;
+  ap_password: string;
+  ap_band: "bg" | "a";
+  ap_channel: number;
+  ap_dhcp?: DhcpServerConfig | null;
+  client_ssid: string;
+  client_password: string;
+}
+
+export interface NodeRedMatchedNode {
+  id: string;
+  name: string;
+  tab_name: string;
+  command: string;
+  disabled: boolean;
+}
+
+export interface NodeRedHotspotStatus {
+  detected: boolean;
+  active_conflict: boolean;
+  taken_over: boolean;
+  flows_path: string;
+  backup_path: string;
+  nodered_service_active: boolean;
+  matched_nodes: NodeRedMatchedNode[];
+}
+
+export interface DhcpLease {
+  interface: string;
+  mac: string;
+  ip: string;
+  hostname: string;
+  expires_at: string | null;
+  is_static: boolean;
+}
+
+export interface WifiScanResult {
+  ssid: string;
+  signal: number;
+  security: string;
+  in_use: boolean;
+  freq: string;
+}
+
+export interface BoardNetworkConfig {
+  wan_priority: WanPriorityItem[];
+  use_custom_metrics: boolean;
+  static_routes: StaticRouteEntry[];
+  interfaces: Record<string, InterfacePortConfig>;
+  wifi: WifiConfig;
+  nodered_takeover: {
+    taken_over: boolean;
+    flows_path: string;
+    backup_path: string;
+    disabled_node_ids: string[];
+    taken_over_at: string | null;
+  };
+}
+
+export interface NetworkStateResponse {
+  backend: string;
+  config: NetworkConfig;
+  usb_mode: string;
+  interfaces: NetworkInterface[];
+  routes: RouteEntry[];
+  board_network: BoardNetworkConfig;
+  wan_plan: Record<string, WanPlanEntry>;
+  nodered_hotspot: NodeRedHotspotStatus;
+  dhcp_leases: Record<string, DhcpLease[]>;
+  client_ip: string;
+  client_interface: string | null;
+}
+
 export interface WatchdogConfig {
   enabled: boolean;
   interval_seconds: number;
@@ -386,14 +514,7 @@ export const api = {
     request<ProfileApplyResponse>(`/api/cellular/profiles/${id}/apply`, { method: "POST" }),
 
   // Network
-  getNetwork: () =>
-    request<{
-      backend: string;
-      config: NetworkConfig;
-      usb_mode: string;
-      interfaces: NetworkInterface[];
-      routes: RouteEntry[];
-    }>("/api/cellular/network"),
+  getNetwork: () => request<NetworkStateResponse>("/api/cellular/network"),
   updateNetworkConfig: (cfg: NetworkConfig) =>
     request<{ ok: boolean; message: string }>("/api/cellular/network/config", {
       method: "PUT",
@@ -403,6 +524,46 @@ export const api = {
     request<{ ok: boolean; message: string }>("/api/cellular/network/usb-mode", {
       method: "POST",
       body: JSON.stringify({ mode, reboot_now }),
+    }),
+  updateWanPriority: (wan_priority: WanPriorityItem[], use_custom_metrics: boolean) =>
+    request<{ ok: boolean; message: string }>("/api/cellular/network/wan-priority", {
+      method: "PUT",
+      body: JSON.stringify({ wan_priority, use_custom_metrics }),
+    }),
+  addStaticRoute: (payload: Omit<StaticRouteEntry, "id">) =>
+    request<{ ok: boolean; message: string }>("/api/cellular/network/static-routes", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteStaticRoute: (id: string) =>
+    request<{ ok: boolean; message: string }>(`/api/cellular/network/static-routes/${id}`, {
+      method: "DELETE",
+    }),
+  updateInterfaceConfig: (iface: string, payload: InterfacePortConfig) =>
+    request<{ ok: boolean; message: string }>(`/api/cellular/network/interfaces/${iface}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  getDhcpLeases: (iface?: string) =>
+    request<{ leases: Record<string, DhcpLease[]> }>(
+      iface ? `/api/cellular/network/dhcp-leases?interface=${encodeURIComponent(iface)}` : "/api/cellular/network/dhcp-leases"
+    ),
+  scanWifi: (iface = "wlan0") =>
+    request<{ interface: string; networks: WifiScanResult[] }>(
+      `/api/cellular/network/wifi/scan?interface=${encodeURIComponent(iface)}`
+    ),
+  updateWifi: (payload: WifiConfig) =>
+    request<{ ok: boolean; message: string }>("/api/cellular/network/wifi", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  takeoverNodeRedHotspot: () =>
+    request<{ ok: boolean; message: string }>("/api/cellular/network/wifi/takeover-nodered", {
+      method: "POST",
+    }),
+  restoreNodeRedHotspot: () =>
+    request<{ ok: boolean; message: string }>("/api/cellular/network/wifi/restore-nodered", {
+      method: "POST",
     }),
 
   // Watchdog & Logs

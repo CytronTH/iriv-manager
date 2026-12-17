@@ -111,6 +111,83 @@ DEFAULT_NETWORK_CONFIG: dict[str, Any] = {
     "cellular_metric": 400,
 }
 
+DEFAULT_BOARD_NETWORK_CONFIG: dict[str, Any] = {
+    "wan_priority": [
+        {"interface": "eth0", "enabled": True, "custom_metric": 100},
+        {"interface": "eth1", "enabled": True, "custom_metric": 200},
+        {"interface": "wlan0", "enabled": False, "custom_metric": 300},
+        {"interface": "cellular", "enabled": True, "custom_metric": 400},
+    ],
+    "use_custom_metrics": False,
+    "static_routes": [],
+    "interfaces": {
+        "eth0": {
+            "mode": "dhcp_client",  # "dhcp_client" | "static" | "router"
+            "static_ip": "",
+            "prefix_length": 24,
+            "gateway": "",
+            "dns_servers": ["8.8.8.8", "1.1.1.1"],
+            "dhcp": {
+                "gateway_ip": "192.168.10.1",
+                "prefix_length": 24,
+                "range_start": "192.168.10.100",
+                "range_end": "192.168.10.200",
+                "lease_time": "12h",
+                "dns_servers": ["8.8.8.8", "1.1.1.1"],
+                "internet_mode": "isolated",  # "isolated" | "auto_wan" | "pin_wan"
+                "pinned_wan": "",
+                "reservations": [],
+            },
+        },
+        "eth1": {
+            "mode": "dhcp_client",
+            "static_ip": "",
+            "prefix_length": 24,
+            "gateway": "",
+            "dns_servers": ["8.8.8.8", "1.1.1.1"],
+            "dhcp": {
+                "gateway_ip": "192.168.20.1",
+                "prefix_length": 24,
+                "range_start": "192.168.20.100",
+                "range_end": "192.168.20.200",
+                "lease_time": "12h",
+                "dns_servers": ["8.8.8.8", "1.1.1.1"],
+                "internet_mode": "isolated",
+                "pinned_wan": "",
+                "reservations": [],
+            },
+        },
+    },
+    "wifi": {
+        "interface": "wlan0",
+        "mode": "ap",  # "ap" | "client" | "disabled"
+        "ap_ssid": "iriv",
+        "ap_password": "iriv1234",
+        "ap_band": "bg",  # "bg" (2.4GHz) | "a" (5GHz)
+        "ap_channel": 6,
+        "ap_dhcp": {
+            "gateway_ip": "10.42.0.1",
+            "prefix_length": 24,
+            "range_start": "10.42.0.10",
+            "range_end": "10.42.0.100",
+            "lease_time": "12h",
+            "dns_servers": ["8.8.8.8", "1.1.1.1"],
+            "internet_mode": "isolated",
+            "pinned_wan": "",
+            "reservations": [],
+        },
+        "client_ssid": "",
+        "client_password": "",
+    },
+    "nodered_takeover": {
+        "taken_over": False,
+        "flows_path": "",
+        "backup_path": "",
+        "disabled_node_ids": [],
+        "taken_over_at": None,
+    },
+}
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -242,6 +319,12 @@ class Database:
                 cur.execute(
                     "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
                     ("network", json.dumps(DEFAULT_NETWORK_CONFIG), now),
+                )
+
+            if cur.execute("SELECT key FROM settings WHERE key = 'board_network'").fetchone() is None:
+                cur.execute(
+                    "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    ("board_network", json.dumps(DEFAULT_BOARD_NETWORK_CONFIG), now),
                 )
 
             # Seed Thai carrier presets if empty

@@ -47,6 +47,7 @@ class NetworkManagerAdapter:
         self.mock = mock
         self._backend: str = "mock" if mock else ("nmcli" if shutil.which("nmcli") else "ip")
         self._qmi_sessions: dict[str, dict[str, str]] = self._load_qmi_state()
+        self.board_state_provider: Any = None
         # Mock state
         self._mock_started = time.monotonic()
         self._mock_rx_bytes = 12_450_320
@@ -333,7 +334,40 @@ class NetworkManagerAdapter:
             cell_gw = self._mock_carrier_gw if self._mock_cellular_up else ""
 
         dns_list = [d for d in (cfg.get("dns_primary"), cfg.get("dns_secondary")) if d]
-        return [
+        overlay = self.board_state_provider(cfg) if callable(self.board_state_provider) else None
+        wan_plan = (overlay or {}).get("wan_plan") or {}
+        bcfg = (overlay or {}).get("board_config") or {}
+        ifaces_cfg = bcfg.get("interfaces") or {}
+        wifi_cfg = bcfg.get("wifi") or {}
+
+        if cell_iface in wan_plan:
+            cell_metric = int(wan_plan[cell_iface]["metric"])
+        if eth_iface in wan_plan:
+            eth_metric = int(wan_plan[eth_iface]["metric"])
+
+        # eth0 state according to board config
+        eth0_cfg = ifaces_cfg.get(eth_iface, {})
+        eth0_mode = eth0_cfg.get("mode", "dhcp_client")
+        if eth0_mode == "router" and eth0_cfg.get("dhcp"):
+            eth0_ip = eth0_cfg["dhcp"]["gateway_ip"]
+            eth0_prefix = int(eth0_cfg["dhcp"].get("prefix_length", 24))
+            eth0_gw = ""
+            eth0_state = "UP"
+            eth0_ip_mode = "router"
+        elif eth0_mode == "static" and eth0_cfg.get("static_ip"):
+            eth0_ip = eth0_cfg["static_ip"]
+            eth0_prefix = int(eth0_cfg.get("prefix_length", 24))
+            eth0_gw = eth0_cfg.get("gateway", "")
+            eth0_state = "UP" if self._mock_eth_connected else "DOWN"
+            eth0_ip_mode = "static"
+        else:
+            eth0_ip = "192.168.1.50" if self._mock_eth_connected else ""
+            eth0_prefix = 24
+            eth0_gw = "192.168.1.1" if self._mock_eth_connected else ""
+            eth0_state = "UP" if self._mock_eth_connected else "DOWN"
+            eth0_ip_mode = "dhcp"
+
+        result: list[dict[str, Any]] = [
             {
                 "name": cell_iface,
                 "role": "cellular",
@@ -351,18 +385,100 @@ class NetworkManagerAdapter:
             {
                 "name": eth_iface,
                 "role": "ethernet",
-                "state": "UP" if self._mock_eth_connected else "DOWN",
-                "ipv4": "192.168.1.50" if self._mock_eth_connected else "",
-                "prefix_length": 24,
-                "gateway": "192.168.1.1" if self._mock_eth_connected else "",
+                "state": eth0_state,
+                "ipv4": eth0_ip,
+                "prefix_length": eth0_prefix,
+                "gateway": eth0_gw,
                 "dns": ["192.168.1.1", "8.8.8.8"] if self._mock_eth_connected else [],
                 "metric": eth_metric,
-                "ip_mode": "dhcp",
+                "ip_mode": eth0_ip_mode,
                 "mac": "d8:3a:dd:4c:10:88",
                 "rx_bytes": 84_120_000,
                 "tx_bytes": 19_450_000,
             },
         ]
+
+        if overlay is not None:
+            # Secondary Ethernet port (eth1 on Cytron IRIV PiControl)
+            eth1_cfg = ifaces_cfg.get("eth1", {})
+            eth1_mode = eth1_cfg.get("mode", "dhcp_client")
+            eth1_metric = int(wan_plan.get("eth1", {}).get("metric", 200))
+            if eth1_mode == "router" and eth1_cfg.get("dhcp"):
+                eth1_ip = eth1_cfg["dhcp"]["gateway_ip"]
+                eth1_prefix = int(eth1_cfg["dhcp"].get("prefix_length", 24))
+                eth1_gw = ""
+                eth1_state = "UP"
+                eth1_ip_mode = "router"
+            elif eth1_mode == "static" and eth1_cfg.get("static_ip"):
+                eth1_ip = eth1_cfg["static_ip"]
+                eth1_prefix = int(eth1_cfg.get("prefix_length", 24))
+                eth1_gw = eth1_cfg.get("gateway", "")
+                eth1_state = "UP"
+                eth1_ip_mode = "static"
+            else:
+                eth1_ip = overlay.get("eth1_ip", "192.168.50.25") if overlay.get("eth1_connected") else ""
+                eth1_prefix = 24
+                eth1_gw = overlay.get("eth1_gw", "192.168.50.1") if overlay.get("eth1_connected") else ""
+                eth1_state = "UP" if overlay.get("eth1_connected") else "DOWN"
+                eth1_ip_mode = "dhcp"
+
+            result.append(
+                {
+                    "name": "eth1",
+                    "role": "ethernet",
+                    "state": eth1_state,
+                    "ipv4": eth1_ip,
+                    "prefix_length": eth1_prefix,
+                    "gateway": eth1_gw,
+                    "dns": ["8.8.8.8"] if eth1_gw else [],
+                    "metric": eth1_metric if eth1_gw else 0,
+                    "ip_mode": eth1_ip_mode,
+                    "mac": "d8:3a:dd:4c:10:89",
+                    "rx_bytes": 16_340_000,
+                    "tx_bytes": 4_120_000,
+                }
+            )
+
+            # Wi-Fi interface (wlan0)
+            w_mode = wifi_cfg.get("mode", "ap")
+            w_metric = int(wan_plan.get("wlan0", {}).get("metric", 300))
+            if w_mode == "ap":
+                ap_dhcp = wifi_cfg.get("ap_dhcp") or {}
+                w_ip = ap_dhcp.get("gateway_ip", "10.42.0.1")
+                w_prefix = int(ap_dhcp.get("prefix_length", 24))
+                w_gw = ""
+                w_state = "UP"
+                w_ip_mode = "ap"
+            elif w_mode == "client":
+                w_ip = overlay.get("wifi_ip") or "192.168.100.42"
+                w_prefix = 24
+                w_gw = "192.168.100.1"
+                w_state = "UP"
+                w_ip_mode = "dhcp"
+            else:
+                w_ip = ""
+                w_prefix = 24
+                w_gw = ""
+                w_state = "DOWN"
+                w_ip_mode = "disabled"
+
+            result.append(
+                {
+                    "name": "wlan0",
+                    "role": "wifi",
+                    "state": w_state,
+                    "ipv4": w_ip,
+                    "prefix_length": w_prefix,
+                    "gateway": w_gw,
+                    "dns": ["8.8.8.8"] if w_gw else [],
+                    "metric": w_metric if w_gw else 0,
+                    "ip_mode": w_ip_mode,
+                    "mac": "d8:3a:dd:4c:10:9a",
+                    "rx_bytes": 5_180_000,
+                    "tx_bytes": 2_090_000,
+                }
+            )
+        return result
 
     def _read_sys_stat(self, iface: str, stat: str) -> int:
         p = Path(f"/sys/class/net/{iface}/statistics/{stat}")
@@ -473,34 +589,100 @@ class NetworkManagerAdapter:
     async def get_routes(self, cfg: dict[str, Any]) -> list[dict[str, Any]]:
         if self.mock:
             eth_metric, cell_metric = self._effective_metrics(cfg)
-            routes: list[dict[str, Any]] = []
-            if self._mock_eth_connected:
-                routes.append(
+            overlay = self.board_state_provider(cfg) if callable(self.board_state_provider) else None
+            wan_plan = (overlay or {}).get("wan_plan") or {}
+            bcfg = (overlay or {}).get("board_config") or {}
+            cell_iface = cfg.get("cellular_interface", self.default_interface_for_mode(self._mock_usb_mode))
+            eth_iface = cfg.get("eth_interface", "eth0")
+
+            default_routes: list[dict[str, Any]] = []
+            # eth0 default route
+            eth0_plan = wan_plan.get(eth_iface)
+            eth0_enabled = True if eth0_plan is None else bool(eth0_plan["enabled"])
+            eth0_cfg = (bcfg.get("interfaces") or {}).get(eth_iface, {})
+            eth0_gw = (
+                eth0_cfg.get("gateway", "")
+                if eth0_cfg.get("mode") == "static"
+                else ("192.168.1.1" if eth0_cfg.get("mode", "dhcp_client") == "dhcp_client" else "")
+            )
+            if self._mock_eth_connected and eth0_enabled and eth0_gw:
+                default_routes.append(
                     {
                         "dst": "default",
-                        "gateway": "192.168.1.1",
-                        "dev": cfg.get("eth_interface", "eth0"),
-                        "metric": eth_metric,
-                        "protocol": "dhcp",
+                        "gateway": eth0_gw,
+                        "dev": eth_iface,
+                        "metric": int(eth0_plan["metric"]) if eth0_plan else eth_metric,
+                        "protocol": "static" if eth0_cfg.get("mode") == "static" else "dhcp",
                     }
                 )
-            if self._mock_cellular_up:
+
+            # eth1 default route
+            if overlay is not None:
+                eth1_plan = wan_plan.get("eth1")
+                eth1_cfg = (bcfg.get("interfaces") or {}).get("eth1", {})
+                eth1_gw = (
+                    eth1_cfg.get("gateway", "")
+                    if eth1_cfg.get("mode") == "static"
+                    else (overlay.get("eth1_gw", "192.168.50.1") if eth1_cfg.get("mode", "dhcp_client") == "dhcp_client" else "")
+                )
+                if overlay.get("eth1_connected") and eth1_plan and eth1_plan["enabled"] and eth1_gw:
+                    default_routes.append(
+                        {
+                            "dst": "default",
+                            "gateway": eth1_gw,
+                            "dev": "eth1",
+                            "metric": int(eth1_plan["metric"]),
+                            "protocol": "static" if eth1_cfg.get("mode") == "static" else "dhcp",
+                        }
+                    )
+
+                # wlan0 default route (only when Wi-Fi is in client mode and WAN enabled)
+                wifi_cfg = bcfg.get("wifi") or {}
+                w_plan = wan_plan.get("wlan0")
+                if wifi_cfg.get("mode") == "client" and w_plan and w_plan["enabled"]:
+                    default_routes.append(
+                        {
+                            "dst": "default",
+                            "gateway": "192.168.100.1",
+                            "dev": "wlan0",
+                            "metric": int(w_plan["metric"]),
+                            "protocol": "dhcp",
+                        }
+                    )
+
+            # cellular default route
+            cell_plan = wan_plan.get(cell_iface)
+            cell_enabled = True if cell_plan is None else bool(cell_plan["enabled"])
+            if self._mock_cellular_up and cell_enabled:
                 gw = (
                     cfg.get("gateway")
                     if cfg.get("ip_mode") == "static" and cfg.get("gateway")
                     else self._mock_carrier_gw
                 )
-                routes.append(
+                default_routes.append(
                     {
                         "dst": "default",
                         "gateway": gw,
-                        "dev": cfg.get("cellular_interface", self.default_interface_for_mode(self._mock_usb_mode)),
-                        "metric": cell_metric,
+                        "dev": cell_iface,
+                        "metric": int(cell_plan["metric"]) if cell_plan else cell_metric,
                         "protocol": cfg.get("ip_mode", "dhcp"),
                     }
                 )
-            routes.sort(key=lambda r: int(r["metric"]))
-            return routes
+
+            default_routes.sort(key=lambda r: int(r["metric"]))
+
+            static_entries: list[dict[str, Any]] = []
+            for sr in bcfg.get("static_routes", []):
+                static_entries.append(
+                    {
+                        "dst": sr["destination"],
+                        "gateway": sr.get("gateway", ""),
+                        "dev": sr["interface"],
+                        "metric": int(sr.get("metric", 100)),
+                        "protocol": "static",
+                    }
+                )
+            return default_routes + static_entries
         return await asyncio.to_thread(self._get_linux_routes_sync)
 
     # ── Multi-Mode Cellular Data Connection & Network Apply ───────────────
