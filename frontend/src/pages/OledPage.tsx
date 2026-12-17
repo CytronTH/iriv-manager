@@ -497,6 +497,9 @@ export const OledPage: React.FC<{
                   </div>
                 ))}
               </div>
+              <p className="text-[11px] text-rose-700">
+                Press the physical <strong>User Button (GPIO {status.config.button.gpio_pin})</strong> on the IRIV board or click Acknowledge to silence &amp; clear.
+              </p>
             </div>
           </div>
           {isAdmin && (

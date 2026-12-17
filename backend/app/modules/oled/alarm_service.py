@@ -63,6 +63,7 @@ class AlarmManager:
         self._condition_since: dict[int, float] = {}
         self._last_triggered_at: dict[int, float] = {}
         self._last_metrics: dict[str, float | None] = {}
+        self._last_ack: dict[str, Any] | None = None
 
     @property
     def has_active_alarms(self) -> bool:
@@ -292,16 +293,35 @@ class AlarmManager:
 
     async def acknowledge(self, alarm_id: str | None = None, by: str = "user") -> dict[str, Any]:
         await self.buzzer.silence()
+        now = time.monotonic()
         cleared_ids: list[str] = []
+        cleared_rule_ids: list[int] = []
+
         if alarm_id:
-            if alarm_id in self._active_alarms:
-                del self._active_alarms[alarm_id]
+            target = self._active_alarms.pop(alarm_id, None)
+            if target is not None:
                 cleared_ids.append(alarm_id)
+                if target.get("rule_id") is not None:
+                    cleared_rule_ids.append(int(target["rule_id"]))
         else:
-            cleared_ids = list(self._active_alarms.keys())
+            for aid, item in list(self._active_alarms.items()):
+                cleared_ids.append(aid)
+                if item.get("rule_id") is not None:
+                    cleared_rule_ids.append(int(item["rule_id"]))
             self._active_alarms.clear()
 
+        # Reset cooldown and sustained-duration timers for acknowledged rules so they don't re-fire 2s later
+        for rid in cleared_rule_ids:
+            self._last_triggered_at[rid] = now
+            self._condition_since.pop(rid, None)
+
         if cleared_ids:
+            self._last_ack = {
+                "by": by,
+                "count": len(cleared_ids),
+                "cleared_ids": cleared_ids,
+                "at": datetime.now(timezone.utc).isoformat(),
+            }
             self.db.add_log(
                 "INFO",
                 "ALARM",
@@ -356,4 +376,5 @@ class AlarmManager:
             "rules": self.db.list_alarm_rules(),
             "metrics_snapshot": dict(self._last_metrics),
             "buzzer": self.buzzer.get_status(),
+            "last_ack": self._last_ack,
         }

@@ -362,6 +362,7 @@ class OledService:
                 "title": top_alarm["title"],
                 "lines": top_alarm["lines"],
                 "priority": "alert",
+                "ack_hint": True,
             }
             img = self.renderer.render_override(width, height, alarm_overlay, rem)
         elif self._active_override is not None:
@@ -496,9 +497,20 @@ class OledService:
         # If an alarm is active or a non-button buzzer pattern is sounding, pressing the physical button immediately silences & acknowledges it!
         is_non_button_buzz = self.buzzer.is_sounding and not self.buzzer.last_pattern.startswith("button_")
         if self.alarms.has_active_alarms or is_non_button_buzz:
-            await self.alarms.acknowledge(by="gpio_button")
+            ack_res = await self.alarms.acknowledge(by="gpio_button")
             await self.buzzer.play_button_feedback("short")
-            self._last_activity = time.monotonic()
+            now = time.monotonic()
+            self._last_activity = now
+            # Show brief 2s confirmation banner on OLED so the operator gets unmistakable ACK feedback
+            if ack_res.get("cleared_count", 0) > 0:
+                self._active_override = {
+                    "title": "ALARM ACK OK",
+                    "lines": ["Acknowledged via BTN", "Buzzer Silenced"],
+                    "priority": "normal",
+                    "ttl_seconds": 2,
+                    "expires_at": now + 2.0,
+                    "source": "gpio_button",
+                }
             await self.render_once()
             return {"ok": True, "message": "Silenced buzzer and acknowledged active alarm(s)"}
 

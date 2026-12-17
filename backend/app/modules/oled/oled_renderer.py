@@ -540,10 +540,15 @@ class OledRenderer:
         if not expanded:
             expanded = [""]
 
-        max_lines = 4 if height >= 64 else 2
+        show_ack_footer = bool(override.get("ack_hint")) and height >= 64
+        max_lines = (3 if show_ack_footer else 4) if height >= 64 else 2
         step = 11 if height >= 64 else 10
         for idx, ln in enumerate(expanded[:max_lines]):
             draw.text((3, y + idx * step), _truncate(ln, 20), fill=1, font=self._font_sm)
+
+        if show_ack_footer:
+            draw.line([2, height - 12, width - 3, height - 12], fill=1)
+            draw.text((16, height - 10), "[BTN] PRESS TO ACK", fill=1, font=self._font_sm)
         return img
 
     def render_test_pattern(self, width: int, height: int, driver: str, bus: int, addr: str) -> Image.Image:

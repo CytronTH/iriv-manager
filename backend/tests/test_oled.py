@@ -463,7 +463,15 @@ def test_oled_alarm_rules_crud_evaluation_and_button_ack(authed_client: TestClie
     authed_client.post("/api/oled/control", json={"action": "simulate_button", "press_type": "short"})
     st_acked = authed_client.get("/api/oled/status").json()
     assert st_acked["active_alarms"] == []
-    assert st_acked["current_page"] != "alarm"
+    assert st_acked["current_page"] == "override"
+    assert st_acked["active_override"]["title"] == "ALARM ACK OK"
+    assert authed_client.get("/api/oled/alarms").json()["last_ack"]["by"] == "gpio_button"
+
+    # Cooldown must be reset on ACK so a still-high metric does NOT re-trigger 2s later!
+    t_after_ack = time.monotonic() + 2.0
+    re_fired = asyncio.run(oled_svc.alarms.evaluate_rules({"temperature_c": 78.5}, now=t_after_ack))
+    assert re_fired == []
+    assert authed_client.get("/api/oled/status").json()["active_alarms"] == []
 
     # Test-fire rule via API, then delete rule (auto-clears active alarm)
     tr = authed_client.post(f"/api/oled/alarms/rules/{rule_id}/test")
