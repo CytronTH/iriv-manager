@@ -1,15 +1,31 @@
-"""Centralized Node-RED systemd service manager for IRIV PiControl / EdgeAI CM5."""
+"""Centralized Node-RED systemd service manager for Cytron IRIV (PiControl / EdgeAI)."""
 
 from __future__ import annotations
 
 import asyncio
 import glob
+import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
 from app.database import Database
+
+STOCK_CYTRON_TAB_NAMES: frozenset[str] = frozenset({"misc", "oled", "dashboard", "gpio"})
+
+_CUSTOM_INDUSTRIAL_NODE_RE = re.compile(
+    r"(modbus|ads1115|ads1x15|mcp3008|serial\s*(in|out|request|-port)?|"
+    r"^http\s+in$|^http\s+response$|^tcp\s+(in|out|request)$|^udp\s+(in|out)$|"
+    r"^websocket\s+(in|out)$|opcua|\bs7\b|bacnet|knx|canbus|"
+    r"influxdb|mysql|postgres|sqlite|mongodb|telegram|line-notify)",
+    re.IGNORECASE,
+)
+
+_NON_FUNCTIONAL_NODE_TYPES: frozenset[str] = frozenset(
+    {"tab", "comment", "junction", "group", "subflow"}
+)
 
 
 def _run_cmd(cmd: list[str], timeout: int = 15) -> tuple[int, str, str]:
@@ -21,7 +37,7 @@ def _run_cmd(cmd: list[str], timeout: int = 15) -> tuple[int, str, str]:
 
 
 class NodeRedServiceManager:
-    """Inspects, stops/disables, and starts/enables nodered.service cleanly."""
+    """Inspects, analyzes flows, stops/disables, and starts/enables nodered.service cleanly."""
 
     SERVICE_NAME = "nodered.service"
 
@@ -48,17 +64,105 @@ class NodeRedServiceManager:
     def is_mock_active(self) -> bool:
         return self._mock_active
 
-    def _find_flows_path(self) -> str:
+    def _find_all_flows_paths(self) -> list[Path]:
+        found: list[Path] = []
         for pattern in self._nodered_globs:
             for match in sorted(glob.glob(pattern)):
                 p = Path(match)
                 if not p.is_file():
                     continue
                 name = p.name.lower()
-                if "_cred.json" in name or ".iriv-backup-" in name or ".iriv-oled-backup-" in name or name.endswith(".bak"):
+                if (
+                    "_cred.json" in name
+                    or ".iriv-backup-" in name
+                    or ".iriv-oled-backup-" in name
+                    or name.endswith(".bak")
+                ):
                     continue
-                return str(p)
-        return ""
+                if p not in found:
+                    found.append(p)
+        return found
+
+    def _find_flows_path(self) -> str:
+        paths = self._find_all_flows_paths()
+        return str(paths[0]) if paths else ""
+
+    @staticmethod
+    def _is_disabled(node: dict[str, Any]) -> bool:
+        return bool(node.get("d") is True or node.get("disabled") is True)
+
+    @staticmethod
+    def _is_custom_industrial_node(node: dict[str, Any]) -> bool:
+        ntype = str(node.get("type") or "").strip()
+        if not ntype:
+            return False
+        ntype_l = ntype.lower()
+        # Stock EdgeAI telemetry subscribes to hailo/detections via MQTT
+        if ntype_l in ("mqtt in", "mqtt out"):
+            topic = str(node.get("topic") or "").strip().lower()
+            return topic != "hailo/detections"
+        return bool(_CUSTOM_INDUSTRIAL_NODE_RE.search(ntype))
+
+    def analyze_flows_sync(self) -> dict[str, Any]:
+        """Scan all discovered flows*.json files to detect custom non-stock Node-RED tabs/nodes."""
+        if self._mock:
+            return {
+                "has_custom_flows": False,
+                "custom_tabs": [],
+                "custom_node_count": 0,
+            }
+
+        custom_tabs: list[str] = []
+        seen_tabs: set[str] = set()
+        custom_node_count = 0
+
+        for fpath in self._find_all_flows_paths():
+            try:
+                nodes = json.loads(fpath.read_text(encoding="utf-8"))
+                if not isinstance(nodes, list):
+                    continue
+            except Exception:
+                continue
+
+            disabled_tab_ids: set[str] = set()
+            custom_tab_ids: set[str] = set()
+
+            for node in nodes:
+                if not isinstance(node, dict) or node.get("type") != "tab":
+                    continue
+                tab_id = str(node.get("id") or "")
+                if self._is_disabled(node):
+                    if tab_id:
+                        disabled_tab_ids.add(tab_id)
+                    continue
+                label = str(node.get("label") or node.get("name") or "").strip()
+                if label.lower() not in STOCK_CYTRON_TAB_NAMES:
+                    if tab_id:
+                        custom_tab_ids.add(tab_id)
+                    display_label = label or f"Tab {tab_id or 'unnamed'}"
+                    if display_label not in seen_tabs:
+                        seen_tabs.add(display_label)
+                        custom_tabs.append(display_label)
+
+            for node in nodes:
+                if not isinstance(node, dict):
+                    continue
+                ntype = str(node.get("type") or "").strip().lower()
+                if not ntype or ntype in _NON_FUNCTIONAL_NODE_TYPES:
+                    continue
+                if self._is_disabled(node):
+                    continue
+                tab_z = str(node.get("z") or "")
+                if tab_z and tab_z in disabled_tab_ids:
+                    continue
+                if (tab_z and tab_z in custom_tab_ids) or self._is_custom_industrial_node(node):
+                    custom_node_count += 1
+
+        return {
+            "has_custom_flows": bool(custom_tabs) or custom_node_count > 0,
+            "custom_tabs": custom_tabs,
+            "custom_node_count": custom_node_count,
+        }
 
     @staticmethod
     def _read_pid_rss_mb(pid: int) -> float | None:
@@ -76,6 +180,8 @@ class NodeRedServiceManager:
         return None
 
     def get_status_sync(self) -> dict[str, Any]:
+        flow_analysis = self.analyze_flows_sync()
+
         if self._mock:
             return {
                 "service_name": self.SERVICE_NAME,
@@ -89,6 +195,7 @@ class NodeRedServiceManager:
                 "port": 1880,
                 "flows_path": "/home/pi/.node-red/flows.json",
                 "can_manage": True,
+                **flow_analysis,
             }
 
         if not shutil.which("systemctl"):
@@ -104,9 +211,12 @@ class NodeRedServiceManager:
                 "port": 1880,
                 "flows_path": self._find_flows_path(),
                 "can_manage": False,
+                **flow_analysis,
             }
 
-        rc_load, out_load, _ = _run_cmd(["systemctl", "show", "-p", "LoadState", "--value", self.SERVICE_NAME], timeout=5)
+        rc_load, out_load, _ = _run_cmd(
+            ["systemctl", "show", "-p", "LoadState", "--value", self.SERVICE_NAME], timeout=5
+        )
         load_state = out_load.strip() if rc_load == 0 else ""
         installed = load_state == "loaded"
 
@@ -123,20 +233,23 @@ class NodeRedServiceManager:
                 "port": 1880,
                 "flows_path": self._find_flows_path(),
                 "can_manage": False,
+                **flow_analysis,
             }
 
         _, active_out, _ = _run_cmd(["systemctl", "is-active", self.SERVICE_NAME], timeout=5)
-        active_state = (active_out.splitlines()[0].strip() if active_out else "inactive")
+        active_state = active_out.splitlines()[0].strip() if active_out else "inactive"
         active = active_state == "active"
 
         _, enabled_out, _ = _run_cmd(["systemctl", "is-enabled", self.SERVICE_NAME], timeout=5)
-        enabled_state = (enabled_out.splitlines()[0].strip() if enabled_out else "disabled")
+        enabled_state = enabled_out.splitlines()[0].strip() if enabled_out else "disabled"
         enabled = enabled_state in ("enabled", "enabled-runtime")
 
         pid: int | None = None
         mem_mb: float | None = None
         if active:
-            rc_pid, pid_out, _ = _run_cmd(["systemctl", "show", "-p", "MainPID", "--value", self.SERVICE_NAME], timeout=5)
+            rc_pid, pid_out, _ = _run_cmd(
+                ["systemctl", "show", "-p", "MainPID", "--value", self.SERVICE_NAME], timeout=5
+            )
             if rc_pid == 0 and pid_out.isdigit() and int(pid_out) > 0:
                 pid = int(pid_out)
                 mem_mb = self._read_pid_rss_mb(pid)
@@ -162,6 +275,7 @@ class NodeRedServiceManager:
             "port": 1880,
             "flows_path": self._find_flows_path(),
             "can_manage": True,
+            **flow_analysis,
         }
 
     async def get_status(self) -> dict[str, Any]:

@@ -11,6 +11,7 @@ import { DhcpRouterEditor } from "./DhcpRouterEditor";
 
 interface EthernetRouterTabProps {
   data: NetworkStateResponse;
+  wifiAvailable?: boolean;
   onReload: () => Promise<void>;
   notify: (type: "success" | "error" | "warn", msg: string) => void;
   guardLockout: (targetIface: string, action: () => Promise<void>) => void;
@@ -33,11 +34,13 @@ const DEFAULT_DHCP_FOR = (iface: string): DhcpServerConfig => {
 
 export const EthernetRouterTab: React.FC<EthernetRouterTabProps> = ({
   data,
+  wifiAvailable = true,
   onReload,
   notify,
   guardLockout,
 }) => {
   const { t } = useI18n();
+  const hasWifi = wifiAvailable !== false;
 
   const ethPorts = Array.from(
     new Set([
@@ -80,7 +83,7 @@ export const EthernetRouterTab: React.FC<EthernetRouterTabProps> = ({
   const cellName = data.config.cellular_interface || "usb0";
   const availableWans = [
     ...ethPorts.map((p) => ({ key: p, label: `${p} (Ethernet)` })),
-    { key: "wlan0", label: "wlan0 (Wi-Fi Client)" },
+    ...(hasWifi ? [{ key: "wlan0", label: "wlan0 (Wi-Fi Client)" }] : []),
     { key: "cellular", label: `4G LTE (${cellName})` },
   ];
 

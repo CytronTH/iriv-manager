@@ -530,11 +530,13 @@ def test_oled_external_alarm_trigger_and_ack_api(authed_client: TestClient) -> N
 
 def test_oled_webui_qr_defaults_to_ap_and_switches_interfaces(authed_client: TestClient) -> None:
     st0 = authed_client.get("/api/oled/status").json()
-    # Default Web UI QR must target Access Point (wlan0 -> 10.42.0.1) for easy phone onboarding
+    # Default Web UI QR uses "auto" (wlan0 -> eth0 -> eth1 -> cellular), resolving to AP 10.42.0.1 on Wi-Fi boards
+    assert st0["wifi_available"] is True
     assert st0["config"]["qr_code"]["source"] == "webui"
-    assert st0["config"]["qr_code"]["webui_interface"] == "wlan0"
+    assert st0["config"]["qr_code"]["webui_interface"] == "auto"
     qr_targets = st0["webui_qr_targets"]
-    assert qr_targets["selected_interface"] == "wlan0"
+    assert qr_targets["selected_interface"] == "auto"
+    assert qr_targets["resolved_interface"] == "wlan0"
     assert qr_targets["resolved_ip"] == "10.42.0.1"
     assert qr_targets["resolved_url"] == "http://10.42.0.1:8080"
 
@@ -559,3 +561,187 @@ def test_oled_webui_qr_defaults_to_ap_and_switches_interfaces(authed_client: Tes
         assert r.status_code == 200
         go = authed_client.post("/api/oled/control", json={"action": "goto_page", "page_id": "qr_code"})
         assert go.status_code == 200
+
+
+def test_oled_non_wifi_qr_fallback_and_network_render(authed_client: TestClient) -> None:
+    """On non-WiFi boards, prevent ghost 10.42.0.1 IP, auto-fallback QR to eth0, and render No Wi-Fi cleanly."""
+    container = authed_client.app.state.container
+    container.board_network._mock_wifi_available = False
+    try:
+        # 1. Default "auto" resolves to eth0 with NO ghost wlan0 IP
+        st = authed_client.get("/api/oled/status").json()
+        assert st["wifi_available"] is False
+        assert st["webui_qr_targets"]["ips"]["wlan0"] == ""
+        assert st["webui_qr_targets"]["resolved_interface"] == "eth0"
+        assert st["webui_qr_targets"]["resolved_ip"] == "192.168.1.50"
+
+        # 2. Even if config explicitly had legacy "wlan0", auto-fallback to eth0 when Wi-Fi hardware is absent
+        authed_client.put(
+            "/api/oled/config",
+            json={"qr_code": {"source": "webui", "webui_interface": "wlan0", "custom_content": "", "label": "Web UI"}},
+        )
+        st2 = authed_client.get("/api/oled/status").json()
+        assert st2["webui_qr_targets"]["resolved_interface"] == "eth0"
+        assert st2["webui_qr_targets"]["resolved_ip"] == "192.168.1.50"
+
+        # 3. wifi_ap QR renders "No Wi-Fi Hardware" screen cleanly (without crashing or generating a dead QR)
+        authed_client.put(
+            "/api/oled/config",
+            json={"qr_code": {"source": "wifi_ap", "webui_interface": "auto", "custom_content": "", "label": "Wi-Fi AP"}},
+        )
+        go_qr = authed_client.post("/api/oled/control", json={"action": "goto_page", "page_id": "qr_code"})
+        assert go_qr.status_code == 200
+
+        # 4. Network page renders cleanly without W(AP):--
+        go_net = authed_client.post("/api/oled/control", json={"action": "goto_page", "page_id": "network"})
+        assert go_net.status_code == 200
+    finally:
+        container.board_network._mock_wifi_available = True
+
+
+def test_i2c_uu_parsing_and_hdmi_ddc_skip(tmp_path: Path, monkeypatch) -> None:
+    """Verify i2cdetect UU cells (kernel-bound RTC/ADC) are parsed accurately and HDMI DDC buses are skipped."""
+    import subprocess
+    import app.modules.oled.oled_driver as drv_mod
+
+    sample_grid = (
+        "     0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f\n"
+        "00:                         -- -- -- -- -- -- -- --\n"
+        "10: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n"
+        "20: -- -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n"
+        "30: -- -- -- -- -- -- -- -- -- -- -- -- 3c -- -- --\n"
+        "40: -- -- -- -- -- -- -- -- UU -- -- -- -- -- -- --\n"
+        "50: -- UU -- -- -- -- -- -- -- -- -- -- -- -- -- --\n"
+        "60: 60 -- -- -- -- -- -- -- -- -- -- -- -- -- -- --\n"
+        "70: -- -- -- -- -- -- -- --\n"
+    )
+    parsed = drv_mod.parse_i2cdetect_output(sample_grid)
+    assert parsed == {0x3C: False, 0x48: True, 0x51: True, 0x60: False}
+
+    # Build fake sysfs for:
+    # - bus 1 (real Synopsys DesignWare I2C)
+    # - bus 6 (udev symlink alias -> skip!)
+    # - bus 10 (PCF85063 RTC bound to kernel)
+    # - bus 13 (CM5 BCM2712 HDMI DDC 107d508200.i2c with of_node/compatible brcm,brcmstb-i2c -> skip!)
+    # - bus 14 (CM5 HDMI DDC matched via of_node/compatible brcm,brcmstb-i2c -> skip!)
+    # - bus 15 (DesignWare HDMI -> skip!)
+    sys_i2c = tmp_path / "sys_i2c"
+    sys_cls_i2c = tmp_path / "sys_class_i2c_dev"
+    (sys_i2c / "i2c-1").mkdir(parents=True)
+    (sys_i2c / "i2c-1" / "name").write_text("Synopsys DesignWare I2C adapter\n", encoding="utf-8")
+    (sys_i2c / "i2c-10").mkdir(parents=True)
+    (sys_i2c / "i2c-10" / "name").write_text("bcm2835 (i2c@7e205000)\n", encoding="utf-8")
+    (sys_i2c / "10-0051").mkdir(parents=True)
+    (sys_i2c / "10-0051" / "name").write_text("pcf85063\n", encoding="utf-8")
+    (sys_i2c / "10-0051" / "driver").mkdir(parents=True)
+    (sys_i2c / "i2c-13").mkdir(parents=True)
+    (sys_i2c / "i2c-13" / "name").write_text("107d508200.i2c\n", encoding="utf-8")
+    (sys_cls_i2c / "i2c-13" / "device" / "of_node").mkdir(parents=True)
+    (sys_cls_i2c / "i2c-13" / "device" / "of_node" / "compatible").write_bytes(b"brcm,brcm2711-hdmi-i2c\x00brcm,brcmstb-i2c\x00")
+    (sys_i2c / "i2c-14").mkdir(parents=True)
+    (sys_i2c / "i2c-14" / "name").write_text("custom-bus-name\n", encoding="utf-8")
+    (sys_cls_i2c / "i2c-14" / "device" / "of_node").mkdir(parents=True)
+    (sys_cls_i2c / "i2c-14" / "device" / "of_node" / "compatible").write_bytes(b"brcm,brcmstb-i2c\x00")
+    (sys_i2c / "i2c-15").mkdir(parents=True)
+    (sys_i2c / "i2c-15" / "name").write_text("DesignWare HDMI\n", encoding="utf-8")
+
+    monkeypatch.setattr(drv_mod, "SYS_I2C_DEVICES", sys_i2c)
+    monkeypatch.setattr(drv_mod, "SYS_CLASS_I2C_DEV", sys_cls_i2c)
+    monkeypatch.setattr(
+        drv_mod.glob,
+        "glob",
+        lambda pat: ["/dev/i2c-1", "/dev/i2c-6", "/dev/i2c-10", "/dev/i2c-13", "/dev/i2c-14", "/dev/i2c-15"],
+    )
+    orig_is_symlink = Path.is_symlink
+    monkeypatch.setattr(
+        Path,
+        "is_symlink",
+        lambda self: True if str(self).replace("\\", "/") == "/dev/i2c-6" else orig_is_symlink(self),
+    )
+    monkeypatch.setattr(drv_mod.shutil, "which", lambda name: "/usr/sbin/i2cdetect" if name == "i2cdetect" else None)
+
+    scanned_buses: list[str] = []
+
+    def fake_run(cmd, **kw):
+        bus_arg = cmd[-1]
+        scanned_buses.append(bus_arg)
+        if bus_arg == "1":
+            return subprocess.CompletedProcess(cmd, 0, stdout=sample_grid, stderr="")
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout=(
+                "     0  1  2  3  4  5  6  7  8  9  a  b  c  d  e  f\n"
+                "50: -- UU -- -- -- -- -- -- -- -- -- -- -- -- -- --\n"
+            ),
+            stderr="",
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    buses = drv_mod.scan_i2c_buses(mock=False)
+    assert scanned_buses == ["1", "10"]  # symlink bus 6 and HDMI DDC buses 13, 14, 15 all skipped!
+    by_bus = {b["bus"]: {d["address"]: d for d in b["devices"]} for b in buses}
+    assert set(by_bus.keys()) == {1, 10}
+    assert by_bus[1]["0x3c"]["is_oled"] is True
+    assert by_bus[1]["0x3c"]["in_use_by_kernel"] is False
+    assert by_bus[1]["0x48"]["in_use_by_kernel"] is True
+    assert by_bus[10]["0x51"]["in_use_by_kernel"] is True
+    assert "PCF85063" in by_bus[10]["0x51"]["label"]
+
+
+def test_nodered_oled_bcm7_rpi_gpiod_non_collision() -> None:
+    """Verify BCM 7 (PiControl SPI0 CE1) on rpi-gpiod is NOT confused with Physical Pin 7 (GPIO 4 button)."""
+    flows = [
+        {"id": "tab-spi", "type": "tab", "label": "Industrial SPI"},
+        {"id": "node-spi-ce1", "type": "rpi-gpiod in", "z": "tab-spi", "name": "SPI0 CE1 (BCM 7)", "pin": "7"},
+        {"id": "node-gpiod-35", "type": "rpi-gpiod out", "z": "tab-spi", "name": "BCM 35", "pin": "35"},
+        {"id": "node-gpiod-btn", "type": "rpi-gpiod in", "z": "tab-spi", "name": "Button BCM 4", "pin": "4"},
+        {"id": "node-gpiod-buz", "type": "rpi-gpiod out", "z": "tab-spi", "name": "Buzzer BCM 19", "pin": "19"},
+        {"id": "node-board-btn", "type": "rpi-gpio in", "z": "tab-spi", "name": "Board Pin 7", "pin": "7"},
+        {"id": "node-board-buz", "type": "rpi-gpio out", "z": "tab-spi", "name": "Board Pin 35", "pin": "35"},
+    ]
+    matched, _ = NodeRedOledManager._extract_oled_nodes(flows, button_gpio_pin=4, buzzer_gpio_pin=19)
+    matched_ids = {m["id"] for m in matched}
+    assert "node-spi-ce1" not in matched_ids
+    assert "node-gpiod-35" not in matched_ids
+    assert {"node-gpiod-btn", "node-gpiod-buz", "node-board-btn", "node-board-buz"} == matched_ids
+
+
+def test_gpio_consumer_v2_and_buzzer_v2_error_priority(monkeypatch) -> None:
+    """Verify gpioinfo -c (v2) consumer inspection and buzzer v2 stderr reporting."""
+    import subprocess
+    import pytest
+    from app.modules.oled import buzzer_controller as buz_mod
+    from app.modules.oled import oled_button as btn_mod
+
+    monkeypatch.setattr(btn_mod.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "gpioinfo" else None)
+
+    def fake_gpioinfo(cmd, **kw):
+        if "-c" in cmd:
+            return subprocess.CompletedProcess(
+                cmd,
+                0,
+                stdout='gpiochip0 - 54 lines:\n\tline  19:\t"GPIO19"\toutput consumer="nodered"\n',
+                stderr="",
+            )
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="invalid")
+
+    monkeypatch.setattr(subprocess, "run", fake_gpioinfo)
+    assert 'consumer="nodered"' in btn_mod._inspect_gpio_consumer("gpiochip0", 19)
+
+    # Buzzer libgpiod v2 busy error must NOT be masked by v1 syntax error
+    monkeypatch.setattr(buz_mod.shutil, "which", lambda name: f"/usr/bin/{name}" if name in ("gpioset", "gpioinfo") else None)
+    monkeypatch.setattr(buz_mod, "_detect_gpioset_version", lambda _bin: "v2")
+
+    def fake_buz_run(cmd, **kw):
+        if cmd[0].endswith("gpioinfo") and "-c" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout='\tline  19:\t"GPIO19"\toutput consumer="nodered"\n', stderr="")
+        if "-c" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="gpioset: unable to request lines: Device or resource busy")
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="gpioset: invalid option")
+
+    monkeypatch.setattr(subprocess, "run", fake_buz_run)
+    buz = buz_mod.BuzzerController(mock=False)
+    buz.active_chip = "gpiochip0"
+    with pytest.raises(RuntimeError, match="Device or resource busy"):
+        buz._set_gpio_sync(True)

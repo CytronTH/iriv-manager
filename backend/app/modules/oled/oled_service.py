@@ -229,20 +229,29 @@ class OledService:
             await asyncio.to_thread(_init_sync)
 
     # ── Telemetry Gathering ───────────────────────────────────────────────
+    def _is_wifi_available(self, board_cfg: dict[str, Any] | None = None) -> bool:
+        bcfg = board_cfg if board_cfg is not None else self.board_network.get_config()
+        w_if = str((bcfg.get("wifi") or {}).get("interface") or "wlan0")
+        return bool(self.board_network.has_wifi_hardware(w_if))
+
     def _build_webui_ip_map(
         self,
         interfaces: list[dict[str, Any]],
         board_cfg: dict[str, Any],
         cell_ip: str = "",
+        wifi_available: bool | None = None,
     ) -> dict[str, str]:
         by_name = {str(i.get("name")): i for i in interfaces}
         wifi_cfg = board_cfg.get("wifi") or {}
         ifaces_cfg = board_cfg.get("interfaces") or {}
+        wifi_avail = self._is_wifi_available(board_cfg) if wifi_available is None else bool(wifi_available)
 
-        # wlan0: live IP, or AP DHCP gateway_ip when in AP mode (e.g. 10.42.0.1)
-        wlan_ip = str((by_name.get("wlan0") or {}).get("ipv4") or "")
-        if not wlan_ip and wifi_cfg.get("mode") == "ap":
-            wlan_ip = str((wifi_cfg.get("ap_dhcp") or {}).get("gateway_ip") or "")
+        # wlan0: live IP, or AP DHCP gateway_ip ONLY when wlan0 hardware actually exists
+        wlan_ip = ""
+        if wifi_avail:
+            wlan_ip = str((by_name.get("wlan0") or {}).get("ipv4") or "")
+            if not wlan_ip and wifi_cfg.get("mode") == "ap" and ("wlan0" in by_name or self._mock):
+                wlan_ip = str((wifi_cfg.get("ap_dhcp") or {}).get("gateway_ip") or "")
 
         def _eth_ip(name: str) -> str:
             live = str((by_name.get(name) or {}).get("ipv4") or "")
@@ -274,12 +283,15 @@ class OledService:
         self,
         webui_interface: str,
         webui_ips: dict[str, str],
+        wifi_available: bool | None = None,
     ) -> dict[str, Any]:
-        sel = webui_interface or "wlan0"
+        sel = webui_interface or "auto"
+        wifi_avail = self._is_wifi_available() if wifi_available is None else bool(wifi_available)
         chosen_iface = sel
         chosen_ip = ""
-        if sel == "auto":
-            for cand in ("wlan0", "eth0", "eth1", "cellular"):
+        if sel == "auto" or (sel == "wlan0" and not wifi_avail):
+            order = ("wlan0", "eth0", "eth1", "cellular") if wifi_avail else ("eth0", "eth1", "cellular")
+            for cand in order:
                 if webui_ips.get(cand):
                     chosen_iface = cand
                     chosen_ip = webui_ips[cand]
@@ -320,7 +332,10 @@ class OledService:
             except Exception:
                 pass
 
-        webui_ips = self._build_webui_ip_map(interfaces, board_cfg, str(cell_status.get("cellular_ip") or ""))
+        wifi_avail = self._is_wifi_available(board_cfg)
+        webui_ips = self._build_webui_ip_map(
+            interfaces, board_cfg, str(cell_status.get("cellular_ip") or ""), wifi_available=wifi_avail
+        )
         primary_ip = (
             webui_ips.get("wlan0")
             or webui_ips.get("eth0")
@@ -340,6 +355,7 @@ class OledService:
                 "interfaces": interfaces,
                 "active_wan": active_wan,
                 "wifi": board_cfg.get("wifi", {}),
+                "wifi_available": wifi_avail,
                 "cellular_ip": cell_status.get("cellular_ip", ""),
             },
             "cellular": {
@@ -350,6 +366,7 @@ class OledService:
             "remote": remote_status,
             "primary_ip": primary_ip,
             "webui_ips": webui_ips,
+            "wifi_available": wifi_avail,
             "port": self.web_port,
             "wifi": board_cfg.get("wifi", {}),
         }
@@ -618,10 +635,11 @@ class OledService:
                 cfg["power_on"] = True
                 self.save_config(cfg)
             is_reboot = action == "reboot"
+            board_label = str(self.system.get_system_info().get("board_sku") or "Cytron IRIV")
             self._active_override = {
                 "title": "REBOOTING..." if is_reboot else "SHUTTING DOWN...",
                 "lines": [
-                    "IRIV PiControl",
+                    board_label,
                     "Restarting system" if is_reboot else "Safe power off...",
                     "Please wait",
                 ],
@@ -1056,12 +1074,14 @@ class OledService:
 
         net_cfg = self.db.get_setting("network", {})
         board_cfg = self.board_network.get_config()
+        wifi_avail = self._is_wifi_available(board_cfg)
         interfaces = await self.network.get_interfaces(net_cfg)
         cell_ip = str((self._cached_cell_status or {}).get("cellular_ip") or "")
-        webui_ips = self._build_webui_ip_map(interfaces, board_cfg, cell_ip)
+        webui_ips = self._build_webui_ip_map(interfaces, board_cfg, cell_ip, wifi_available=wifi_avail)
         webui_qr_targets = self._resolve_webui_qr_info(
-            str(cfg.get("qr_code", {}).get("webui_interface") or "wlan0"),
+            str(cfg.get("qr_code", {}).get("webui_interface") or "auto"),
             webui_ips,
+            wifi_available=wifi_avail,
         )
 
         override_out: dict[str, Any] | None = None
@@ -1107,6 +1127,7 @@ class OledService:
             "buzzer": self.buzzer.get_status(),
             "active_alarms": self.alarms.list_active_alarms(),
             "active_override": override_out,
+            "wifi_available": wifi_avail,
             "webui_qr_targets": webui_qr_targets,
             "nodered": nr_status,
             "config": cfg,

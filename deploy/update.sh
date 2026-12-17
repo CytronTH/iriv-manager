@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Detached Self-Updater & Rollback Runner for IRIV Manager (Cytron IRIV PiControl)
+# Detached Self-Updater & Rollback Runner for IRIV Manager (Cytron IRIV Series — PiControl / EdgeAI)
 # Intended to be launched via systemd-run outside iriv-manager.service cgroup:
 #   systemd-run --unit=iriv-manager-updater --collect /bin/bash /opt/iriv-manager/deploy/update.sh ...
 
@@ -439,10 +439,19 @@ if [[ -f "${SRC_ROOT}/deploy/update.sh" ]]; then
   mv -f "${INSTALL_DIR}/deploy/update.sh.new" "${INSTALL_DIR}/deploy/update.sh"
 fi
 
-if [[ -f "${SRC_ROOT}/deploy/99-iriv-manager-mm-ignore.rules" ]]; then
-  if ! cmp -s "${SRC_ROOT}/deploy/99-iriv-manager-mm-ignore.rules" /etc/udev/rules.d/99-iriv-manager-mm-ignore.rules 2>/dev/null; then
-    cp "${SRC_ROOT}/deploy/99-iriv-manager-mm-ignore.rules" /etc/udev/rules.d/99-iriv-manager-mm-ignore.rules
+if [[ -f "${SRC_ROOT}/deploy/78-iriv-manager-mm-ignore.rules" ]]; then
+  UDEV_CHANGED="false"
+  if [[ -f /etc/udev/rules.d/99-iriv-manager-mm-ignore.rules ]]; then
+    rm -f /etc/udev/rules.d/99-iriv-manager-mm-ignore.rules || true
+    UDEV_CHANGED="true"
+  fi
+  if ! cmp -s "${SRC_ROOT}/deploy/78-iriv-manager-mm-ignore.rules" /etc/udev/rules.d/78-iriv-manager-mm-ignore.rules 2>/dev/null; then
+    cp "${SRC_ROOT}/deploy/78-iriv-manager-mm-ignore.rules" /etc/udev/rules.d/78-iriv-manager-mm-ignore.rules
+    UDEV_CHANGED="true"
+  fi
+  if [[ "${UDEV_CHANGED}" == "true" ]]; then
     udevadm control --reload-rules || true
+    udevadm trigger || true
   fi
 fi
 
@@ -453,11 +462,25 @@ if [[ -f "${SRC_ROOT}/deploy/${SERVICE_NAME}" ]]; then
   fi
 fi
 
-# Ensure I2C kernel module & boot parameter are enabled for IRIV OLED Display
+# Ensure GPIO 6 Mini PCIe power & I2C kernel boot parameters are enabled under [all]
 for boot_cfg in /boot/firmware/config.txt /boot/config.txt; do
   if [[ -f "${boot_cfg}" ]]; then
+    NEED_GPIO="false"
+    NEED_I2C="false"
+    if ! grep -q "^gpio=6=op,dh" "${boot_cfg}" 2>/dev/null; then
+      NEED_GPIO="true"
+    fi
     if ! grep -qE "^dtparam=i2c_arm=on" "${boot_cfg}" 2>/dev/null; then
-      printf "\n# Enable I2C-1 bus for IRIV OLED Display\ndtparam=i2c_arm=on\n" >> "${boot_cfg}" || true
+      NEED_I2C="true"
+    fi
+    if [[ "${NEED_GPIO}" == "true" || "${NEED_I2C}" == "true" ]]; then
+      printf "\n[all]\n" >> "${boot_cfg}" || true
+      if [[ "${NEED_GPIO}" == "true" ]]; then
+        printf "# Enable Cytron IRIV Series Mini PCIe 4G LTE power on boot\ngpio=6=op,dh\n" >> "${boot_cfg}" || true
+      fi
+      if [[ "${NEED_I2C}" == "true" ]]; then
+        printf "# Enable I2C-1 bus for IRIV OLED Display\ndtparam=i2c_arm=on\n" >> "${boot_cfg}" || true
+      fi
     fi
     break
   fi

@@ -87,6 +87,8 @@ async def get_network_state(
 
     client_ip = _extract_client_ip(request)
     client_iface = container.board_network.detect_client_interface(client_ip, interfaces)
+    wifi_iface = board_cfg.get("wifi", {}).get("interface", "wlan0")
+    wifi_available = container.board_network.has_wifi_hardware(wifi_iface)
 
     return {
         "backend": container.network.backend_name,
@@ -97,6 +99,7 @@ async def get_network_state(
         "routes": routes,
         "board_network": board_cfg,
         "wan_plan": wan_plan,
+        "wifi_available": wifi_available,
         "nodered_hotspot": nodered_hotspot,
         "dhcp_leases": dhcp_leases,
         "client_ip": client_ip,

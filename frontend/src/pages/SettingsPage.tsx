@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Cpu, Layers, Lock, Play, PowerOff, RefreshCw, Save } from "lucide-react";
+import { AlertTriangle, Cpu, Layers, Lock, Play, PowerOff, RefreshCw, Save } from "lucide-react";
 import {
   api,
   type DetectedPort,
@@ -53,7 +53,15 @@ export const SettingsPage: React.FC<{
 
   const handleDisableNodeRed = async () => {
     if (!isAdmin) return;
-    if (!window.confirm(t("noderedSvcConfirmDisable"))) return;
+    let confirmMsg = t("noderedSvcConfirmDisable");
+    if (nrStatus?.has_custom_flows) {
+      const tabsText =
+        nrStatus.custom_tabs && nrStatus.custom_tabs.length > 0
+          ? nrStatus.custom_tabs.join(", ")
+          : `${nrStatus.custom_node_count ?? 0} custom nodes`;
+      confirmMsg = `${t("noderedCustomFlowsWarnTitle")} (${tabsText})\n\n${confirmMsg}`;
+    }
+    if (!window.confirm(confirmMsg)) return;
     setNrBusy(true);
     try {
       const res = await api.disableNodeRedService();
@@ -210,6 +218,38 @@ export const SettingsPage: React.FC<{
             )}
           </div>
 
+          {nrStatus.has_custom_flows && (
+            <div className="rounded-xl bg-amber-50 border border-amber-300 p-3.5 text-xs text-amber-950 space-y-2">
+              <div className="flex items-start gap-2.5">
+                <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+                <div className="space-y-1.5 min-w-0">
+                  <p className="font-bold text-amber-950">{t("noderedCustomFlowsWarnTitle")}</p>
+                  <p className="text-amber-900 leading-relaxed">{t("noderedCustomFlowsWarnDesc")}</p>
+                  <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                    {nrStatus.custom_tabs && nrStatus.custom_tabs.length > 0 && (
+                      <>
+                        <span className="font-semibold text-amber-900">{t("noderedCustomTabsLabel")}</span>
+                        {nrStatus.custom_tabs.map((tab) => (
+                          <span
+                            key={tab}
+                            className="px-2 py-0.5 rounded-md bg-white/90 border border-amber-300 font-mono text-[11px] font-semibold text-amber-950"
+                          >
+                            {tab}
+                          </span>
+                        ))}
+                      </>
+                    )}
+                    {nrStatus.custom_node_count != null && nrStatus.custom_node_count > 0 && (
+                      <span className="px-2 py-0.5 rounded-md bg-amber-200/70 font-mono text-[11px] font-semibold text-amber-950">
+                        {t("noderedCustomNodesLabel")} {nrStatus.custom_node_count}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {nrStatus.installed && nrStatus.can_manage && isAdmin && (
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
               {(nrStatus.active || nrStatus.enabled) && (
@@ -304,9 +344,11 @@ export const SettingsPage: React.FC<{
             <input
               type="text"
               value={hw.gpio_chip}
+              placeholder="auto (recommended for CM4/CM5)"
               onChange={(e) => setHw({ ...hw, gpio_chip: e.target.value })}
               className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm font-mono"
             />
+            <p className="text-[11px] text-slate-400 mt-1">{t("gpioChipHint")}</p>
           </div>
 
           <div>
@@ -352,22 +394,51 @@ export const SettingsPage: React.FC<{
               <thead>
                 <tr className="text-left text-slate-500 border-b border-slate-100">
                   <th className="py-1.5 pr-3">Device</th>
+                  <th className="py-1.5 pr-3">Type</th>
                   <th className="py-1.5 pr-3">Vendor</th>
                   <th className="py-1.5 pr-3">VID:PID</th>
                   <th className="py-1.5">Description</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 font-mono">
-                {ports.map((p) => (
-                  <tr key={p.device}>
-                    <td className="py-1.5 pr-3 font-semibold text-slate-900">{p.device}</td>
-                    <td className="py-1.5 pr-3">{p.manufacturer || "--"}</td>
-                    <td className="py-1.5 pr-3">
-                      {p.vid && p.pid ? `${p.vid}:${p.pid}` : "--"}
-                    </td>
-                    <td className="py-1.5 font-sans text-slate-600">{p.description}</td>
-                  </tr>
-                ))}
+                {ports.map((p) => {
+                  const portKind =
+                    p.port_kind ||
+                    (p.is_known_modem
+                      ? "cellular_modem"
+                      : p.device.includes("ttyACM")
+                      ? "onboard_serial"
+                      : "usb_serial");
+                  const badgeClass =
+                    portKind === "cellular_modem"
+                      ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+                      : portKind === "onboard_serial"
+                      ? "bg-amber-100 text-amber-800 border-amber-200"
+                      : "bg-slate-100 text-slate-600 border-slate-200";
+                  const badgeLabel =
+                    portKind === "cellular_modem"
+                      ? t("portKindModem")
+                      : portKind === "onboard_serial"
+                      ? t("portKindOnboard")
+                      : t("portKindUsb");
+                  return (
+                    <tr key={p.device}>
+                      <td className="py-1.5 pr-3 font-semibold text-slate-900">{p.device}</td>
+                      <td className="py-1.5 pr-3 font-sans">
+                        <span
+                          className={`inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold border whitespace-nowrap ${badgeClass}`}
+                        >
+                          {badgeLabel}
+                        </span>
+                      </td>
+                      <td className="py-1.5 pr-3">{p.manufacturer || "--"}</td>
+                      <td className="py-1.5 pr-3">
+                        {p.vid && p.pid ? `${p.vid}:${p.pid}` : "--"}
+                      </td>
+                      <td className="py-1.5 font-sans text-slate-600">{p.description}</td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

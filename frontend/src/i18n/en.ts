@@ -2,7 +2,7 @@ import type { TranslationKey } from "./th";
 
 export const en: Record<TranslationKey, string> = {
   appName: "IRIV Manager",
-  appSubtitle: "Industrial Management Platform for Cytron IRIV PiControl",
+  appSubtitle: "Industrial Management Platform for Cytron IRIV Series",
   mockModeBadge: "Simulator Mode",
   hardwareModeBadge: "Hardware Mode",
   defaultPasswordWarn: "Default admin password is active. Please change it in Settings.",
@@ -24,7 +24,7 @@ export const en: Record<TranslationKey, string> = {
   logout: "Sign Out",
 
   // Overview Page
-  overviewTitle: "IRIV PiControl System Overview",
+  overviewTitle: "Cytron IRIV System Overview",
   overviewSubtitle: "Monitor controller hardware health and manage installed IRIV Manager modules.",
   boardInfoTitle: "Controller Hardware",
   cpuUsage: "CPU Load",
@@ -37,11 +37,11 @@ export const en: Record<TranslationKey, string> = {
   openModuleBtn: "Open Cellular Manager",
   quickSimSetup: "SIM & APN Setup",
   quickAtConsole: "AT Console",
-  futureModulesHint: "Modular platform ready for upcoming IRIV PiControl modules (GPIO / Relay I/O, RS485 / Modbus, Wi-Fi & VPN).",
+  futureModulesHint: "Modular platform ready for upcoming Cytron IRIV modules (GPIO / Relay I/O, RS485 / Modbus, Wi-Fi & VPN).",
 
   // Login
   loginTitle: "Sign In to IRIV Manager",
-  loginDesc: "Manage your Cytron IRIV PiControl controller, system health, and Cellular Manager.",
+  loginDesc: "Manage your Cytron IRIV controller, system health, and Cellular Manager.",
   username: "Username",
   password: "Password",
   signIn: "Sign In",
@@ -192,6 +192,7 @@ export const en: Record<TranslationKey, string> = {
   wanBlockedRouter: "Configured as DHCP Router (excluded from WAN)",
   wanBlockedAp: "Broadcasting Wi-Fi Access Point (switch to Wi-Fi Client to use as WAN)",
   wanBlockedWifiOff: "Wi-Fi is disabled",
+  wanBlockedNoHw: "No Wi-Fi hardware detected on this module",
   wanBlockedNoGw: "Static IP without Gateway (OT/LAN only)",
   wanAdvancedMetricToggle: "Advanced: Customize Route Metric Numbers",
   wanAdvancedMetricHint: "By default IRIV Manager assigns clean metrics automatically (100, 200, 300, 400). Enable only if you need exact custom metrics.",
@@ -267,6 +268,8 @@ export const en: Record<TranslationKey, string> = {
   wifiClientSsid: "Target Wi-Fi SSID",
   wifiClientPassword: "Wi-Fi Password",
   wifiSaveBtn: "Save & Apply Wi-Fi Settings",
+  wifiNoHwTitle: "No Wi-Fi hardware detected on this CM4/CM5 module",
+  wifiNoHwDesc: "This board uses a non-WiFi Compute Module variant. Access Point, Wi-Fi Client, and wireless scanning controls are disabled.",
 
   // Tab 4: Detailed Quectel USB Network Modes
   usbGuideSelectHint: "Select any mode below to inspect architecture details, trade-offs, and practical industrial use cases.",
@@ -308,7 +311,7 @@ export const en: Record<TranslationKey, string> = {
   usbRndisIpArch: "Internal modem NAT + DHCP similar to ECM (Double NAT).",
   usbRndisPros: "Useful mainly for older Windows machines that lack native ECM/MBIM support.",
   usbRndisCons: "Higher overhead and deprecated/discouraged on modern Linux kernels compared to ECM or QMI.",
-  usbRndisUseCases: "• Only needed when moving the modem to legacy Windows IPCs\n• On IRIV PiControl (Raspberry Pi OS), prefer ECM or QMI instead",
+  usbRndisUseCases: "• Only needed when moving the modem to legacy Windows IPCs\n• On Cytron IRIV (Raspberry Pi OS), prefer ECM or QMI instead",
 
   // Lockout Safety Modal
   lockoutTitle: "Warning: Modifying Your Active Connection Port",
@@ -357,9 +360,13 @@ export const en: Record<TranslationKey, string> = {
   baudRateLabel: "Baud Rate",
   driverOverrideLabel: "Modem Driver",
   gpioChipLabel: "GPIO Chip",
-  gpioPinLabel: "Mini PCIe Power GPIO Pin (IRIV PiControl = 6)",
+  gpioChipHint: "auto (recommended for CM4/CM5)",
+  gpioPinLabel: "Mini PCIe Power GPIO Pin (Cytron IRIV = 6)",
   gpioPulseLabel: "Power-Off Pulse Duration (seconds)",
   detectedPortsTitle: "Detected Serial Ports",
+  portKindModem: "4G Modem",
+  portKindOnboard: "Onboard RS485/RS232",
+  portKindUsb: "USB Serial",
   securityTitle: "Change Administrator Password",
   currentPass: "Current Password",
   newPass: "New Password (min 6 characters)",
@@ -375,7 +382,7 @@ export const en: Record<TranslationKey, string> = {
 
   // Remote Support & Web Terminal
   remoteTitle: "Remote Support via Cloudflare Tunnel",
-  remoteSubtitle: "Open an instant temporary HTTPS link so support engineers can help configure your IRIV PiControl without port forwarding.",
+  remoteSubtitle: "Open an instant temporary HTTPS link so support engineers can help configure your Cytron IRIV without port forwarding.",
   remoteBannerActive: "Remote Support Tunnel Active",
   remoteBannerManage: "Manage",
   remoteBannerStop: "Stop Now",
@@ -422,7 +429,7 @@ export const en: Record<TranslationKey, string> = {
   remoteLoginHint: "Support technicians: use username 'support' with the customer's temporary passcode.",
 
   terminalTitle: "Web Terminal (Raspberry Pi Shell)",
-  terminalSubtitle: "Interactive Linux shell for Cytron IRIV PiControl right in your browser (works over LAN and Cloudflare Tunnel).",
+  terminalSubtitle: "Interactive Linux shell for Cytron IRIV right in your browser (works over LAN and Cloudflare Tunnel).",
   terminalConnected: "Connected",
   terminalConnecting: "Connecting...",
   terminalDisconnected: "Disconnected",
@@ -430,7 +437,7 @@ export const en: Record<TranslationKey, string> = {
   terminalClear: "Clear",
   terminalFullscreen: "Fullscreen",
   terminalExitFullscreen: "Exit Fullscreen",
-  terminalSnippetsTitle: "Quick IRIV PiControl Diagnostic Commands",
+  terminalSnippetsTitle: "Quick Cytron IRIV Diagnostic Commands",
 
   // System Auto-Updater
   updaterBannerAvailable: "New IRIV Manager update available",
@@ -598,7 +605,7 @@ export const en: Record<TranslationKey, string> = {
   oledPixelShift: "Enable Subtle Pixel-Shift (Anti Burn-in)",
   oledButtonTitle: "Front-Panel Physical Button (GPIO)",
   oledButtonEnabled: "Enable GPIO Button Listener",
-  oledButtonChip: "GPIO Chip (auto / gpiochip0)",
+  oledButtonChip: "GPIO Chip (auto recommended for CM4/CM5)",
   oledButtonPin: "GPIO Pin (IRIV default: 4)",
   oledButtonActiveLow: "Active Low (Pull-up button)",
   oledButtonLongMs: "Long Press Threshold (ms)",
@@ -620,7 +627,7 @@ export const en: Record<TranslationKey, string> = {
   // OLED Buzzer & Alarm Engine
   oledTabAlarms: "Alarms & Buzzer",
   oledBuzzerTitle: "Onboard Active Buzzer (GPIO 19)",
-  oledBuzzerDesc: "Control the Cytron IRIV PiControl piezo buzzer for tactile button feedback and audible alarms.",
+  oledBuzzerDesc: "Control the Cytron IRIV piezo buzzer for tactile button feedback and audible alarms.",
   oledBuzzerEnabled: "Enable Buzzer",
   oledBuzzerBeepOnBtn: "Beep when physical User Button (GPIO 4) is pressed",
   oledBuzzerMute: "Global Mute (Silence all buzzer sounds)",
@@ -646,6 +653,7 @@ export const en: Record<TranslationKey, string> = {
 
   // Board Power Control, Hardware Extras & Node-RED Service Manager
   boardSerialLabel: "Board Serial",
+  boardCapabilitiesLabel: "Onboard Capabilities",
   aiHatLabel: "AI HAT+ Module",
   aiHatNotDetected: "Not detected",
   rebootBoardBtn: "Reboot Board",
@@ -656,7 +664,7 @@ export const en: Record<TranslationKey, string> = {
   powerConfirmShutdownDesc: "The board will safely power off and clear the OLED screen. Physical power cycling on-site is required to turn it back on.",
   powerShutdownAdminOnly: "Only Administrator accounts can shut down the board",
   noderedSvcTitle: "Node-RED Service Management",
-  noderedSvcDesc: "IRIV Manager already replaces the stock Cytron Node-RED flows (OLED display, Wi-Fi Hotspot, system telemetry, and shutdown button). Disabling Node-RED frees ~100+ MB RAM and removes redundant polling.",
+  noderedSvcDesc: "IRIV Manager replaces Cytron's stock Node-RED flows (OLED display, Wi-Fi Hotspot, telemetry, and shutdown button). Keep Node-RED running if you use custom I/O, ADS1115, or Modbus flows; otherwise disabling it frees ~100+ MB RAM.",
   noderedSvcRunning: "Running (Active)",
   noderedSvcStopped: "Stopped",
   noderedSvcNotInstalled: "Not Installed",
@@ -666,7 +674,15 @@ export const en: Record<TranslationKey, string> = {
   noderedSvcEnableBtn: "Start & Enable Node-RED",
   noderedSvcConfirmDisable: "Stop and disable nodered.service at boot? You can re-enable it anytime from this page.",
   noderedSvcBannerRunning: "Node-RED is still running in the background",
+  noderedSvcBannerConflict: "Node-RED is running with conflicting OLED/Wi-Fi flows",
+  noderedSvcBannerInfo: "Node-RED is running (stock flows only — can be disabled to save RAM)",
   noderedSvcManageLink: "Manage in Settings",
+  noderedCustomFlowsWarnTitle: "Custom User Flows Detected in Node-RED!",
+  noderedCustomFlowsWarnDesc: "Disabling Node-RED will immediately stop your custom automation flows (e.g. I/O, Modbus, ADS1115).",
+  noderedCustomTabsLabel: "Detected custom tabs:",
+  noderedCustomNodesLabel: "Custom nodes:",
+  oledNoWifiTag: "(No Wi-Fi)",
+  oledI2cScanHint: "I2C Scan Results (click an OLED device to select — other onboard chips are read-only):",
   oledButtonShutdownHoldEnabled: "Enable Hold-to-Shutdown (3-tier press with OLED countdown)",
   oledButtonShutdownHoldMs: "Shutdown Hold Duration (ms)",
   oledButtonShutdownHint: "Short (<1.5s): Next page / ACK • Long release (1.5–2.5s): Long Press action • Hold 5s (OLED countdown): Safe Shutdown",

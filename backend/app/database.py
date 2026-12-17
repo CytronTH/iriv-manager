@@ -221,12 +221,12 @@ DEFAULT_OLED_CONFIG: dict[str, Any] = {
         ],
     },
     "custom_text": {
-        "title": "IRIV PiControl",
+        "title": "Cytron IRIV",
         "lines": ["Site: Factory-01", "IRIV Manager Ready", ""],
     },
     "qr_code": {
         "source": "webui",  # "webui" | "wifi_ap" | "remote" | "custom"
-        "webui_interface": "wlan0",  # "wlan0" (AP default) | "eth0" | "eth1" | "cellular" | "auto"
+        "webui_interface": "auto",  # "auto" (wlan0 -> eth0 -> eth1 -> cellular) | "wlan0" | "eth0" | "eth1" | "cellular"
         "custom_content": "",
         "label": "Web UI",
     },
@@ -445,7 +445,7 @@ class Database:
         default_admin_password: str = "irivadmin",
         serial_port: str = "auto",
         serial_baudrate: int = 115200,
-        gpio_chip: str = "gpiochip0",
+        gpio_chip: str = "auto",
         gpio_pin: int = 6,
         gpio_pulse_seconds: float = 3.0,
     ) -> None:

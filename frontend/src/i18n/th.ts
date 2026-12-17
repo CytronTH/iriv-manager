@@ -1,6 +1,6 @@
 export const th = {
   appName: "IRIV Manager",
-  appSubtitle: "แพลตฟอร์มจัดการบอร์ด Cytron IRIV PiControl",
+  appSubtitle: "แพลตฟอร์มจัดการบอร์ด Cytron IRIV Series",
   mockModeBadge: "โหมดจำลอง (Simulator)",
   hardwareModeBadge: "ฮาร์ดแวร์จริง",
   defaultPasswordWarn: "กำลังใช้รหัสผ่านเริ่มต้น กรุณาเปลี่ยนรหัสผ่านในหน้า 'ตั้งค่าระบบ'",
@@ -22,7 +22,7 @@ export const th = {
   logout: "ออกจากระบบ",
 
   // Overview Page
-  overviewTitle: "ภาพรวมระบบ IRIV PiControl",
+  overviewTitle: "ภาพรวมระบบ Cytron IRIV",
   overviewSubtitle: "ตรวจสอบสุขภาพฮาร์ดแวร์ของบอร์ดและเข้าถึงโมดูลจัดการต่างๆ ของ IRIV Manager",
   boardInfoTitle: "ข้อมูลบอร์ดควบคุม",
   cpuUsage: "การใช้งาน CPU",
@@ -39,7 +39,7 @@ export const th = {
 
   // Login
   loginTitle: "เข้าสู่ระบบ IRIV Manager",
-  loginDesc: "เชื่อมต่อกับบอร์ด Cytron IRIV PiControl เพื่อจัดการระบบและโมดูล Cellular Manager",
+  loginDesc: "เชื่อมต่อกับบอร์ด Cytron IRIV เพื่อจัดการระบบและโมดูล Cellular Manager",
   username: "ชื่อผู้ใช้",
   password: "รหัสผ่าน",
   signIn: "เข้าสู่ระบบ",
@@ -190,6 +190,7 @@ export const th = {
   wanBlockedRouter: "กำลังทำหน้าที่เป็น Router แจก IP (ไม่ใช้เป็น WAN)",
   wanBlockedAp: "กำลังปล่อย Wi-Fi Access Point (เปลี่ยนเป็น Wi-Fi Client เพื่อใช้เป็น WAN)",
   wanBlockedWifiOff: "Wi-Fi ปิดใช้งานอยู่",
+  wanBlockedNoHw: "ไม่พบฮาร์ดแวร์ Wi-Fi บนบอร์ดนี้",
   wanBlockedNoGw: "ตั้ง Static IP แบบไม่ระบุ Gateway (OT/LAN เท่านั้น)",
   wanAdvancedMetricToggle: "ขั้นสูง: กำหนดค่า Route Metric เอง",
   wanAdvancedMetricHint: "โดยปกติระบบจะกำหนด Metric ให้อัตโนมัติตามลำดับ (100, 200, 300, 400) เปิดตัวเลือกนี้เฉพาะเมื่อต้องการระบุตัวเลขเอง",
@@ -243,7 +244,7 @@ export const th = {
   wifiTitle: "จัดการ Wi-Fi (wlan0) และ Access Point",
   wifiDesc: "ควบคุมการปล่อย Wi-Fi Access Point สำหรับเกาะตั้งค่าบอร์ด หรือสลับเป็น Wi-Fi Client เพื่อรับอินเทอร์เน็ตจากเราเตอร์",
   noderedConflictTitle: "ตรวจพบ Node-RED กำลังสั่งเปิด Wi-Fi Hotspot (MISC Flow)",
-  noderedConflictDesc: "บนบอร์ด IRIV PiControl มี exec node ใน Node-RED คอยสั่งเปิด Hotspot (iriv) อยู่ หากไม่โอนสิทธิ์การควบคุม Node-RED อาจสั่งเปิด AP กลับมาชนกันหลังรีบูต",
+  noderedConflictDesc: "บนบอร์ด Cytron IRIV มี exec node ใน Node-RED คอยสั่งเปิด Hotspot (iriv) อยู่ หากไม่โอนสิทธิ์การควบคุม Node-RED อาจสั่งเปิด AP กลับมาชนกันหลังรีบูต",
   noderedTakeoverBtn: "โอนสิทธิ์การคุม AP มาที่ IRIV Manager (Backup อัตโนมัติ)",
   noderedTakingOver: "กำลัง Backup และโอนสิทธิ์...",
   noderedManagedTitle: "IRIV Manager ควบคุม wlan0 AP แทน Node-RED แล้ว",
@@ -265,6 +266,8 @@ export const th = {
   wifiClientSsid: "ชื่อ Wi-Fi ที่ต้องการเชื่อมต่อ (SSID)",
   wifiClientPassword: "รหัสผ่าน Wi-Fi",
   wifiSaveBtn: "บันทึกและปรับใช้การตั้งค่า Wi-Fi",
+  wifiNoHwTitle: "ไม่พบฮาร์ดแวร์ Wi-Fi บนโมดูล CM4/CM5 นี้",
+  wifiNoHwDesc: "บอร์ดนี้ใช้โมดูล Compute Module รุ่นที่ไม่มีชิป Wi-Fi ในตัว การตั้งค่า Access Point, Wi-Fi Client และการสแกนจึงถูกปิดใช้งาน",
 
   // Tab 4: Detailed Quectel USB Network Modes
   usbGuideSelectHint: "คลิกเลือกแต่ละโหมดเพื่อดูรายละเอียดเชิงลึก ข้อดี-ข้อเสีย และตัวอย่างการใช้งานจริง",
@@ -306,7 +309,7 @@ export const th = {
   usbRndisIpArch: "โมดูลทำ NAT ภายในและแจก IP ผ่าน DHCP คล้ายโหมด ECM (มี Double NAT)",
   usbRndisPros: "ใช้งานร่วมกับเครื่องคอมพิวเตอร์ Windows รุ่นเก่าได้ง่ายหากถอดโมดูลไปทดสอบบน Windows",
   usbRndisCons: "มี Overhead สูงกว่า ECM และเคอร์เนล Linux รุ่นใหม่ลดความสำคัญของ RNDIS ลง (ไม่แนะนำสำหรับใช้งานจริงบน Raspberry Pi)",
-  usbRndisUseCases: "• ใช้เฉพาะกรณีต้องถอดโมดูลไปเสียบทดสอบกับเครื่อง IPC ที่รัน Windows รุ่นเก่า\n• สำหรับการใช้งานบน IRIV PiControl แนะนำให้เลือก ECM หรือ QMI แทน",
+  usbRndisUseCases: "• ใช้เฉพาะกรณีต้องถอดโมดูลไปเสียบทดสอบกับเครื่อง IPC ที่รัน Windows รุ่นเก่า\n• สำหรับการใช้งานบน Cytron IRIV แนะนำให้เลือก ECM หรือ QMI แทน",
 
   // Lockout Safety Modal
   lockoutTitle: "คำเตือน: คุณกำลังแก้ไขพอร์ตที่เชื่อมต่อหน้าเว็บนี้อยู่",
@@ -355,9 +358,13 @@ export const th = {
   baudRateLabel: "Baud Rate",
   driverOverrideLabel: "เลือกไดรเวอร์โมดูล",
   gpioChipLabel: "GPIO Chip (Raspberry Pi)",
-  gpioPinLabel: "ขา GPIO ควบคุมไฟ Mini PCIe (IRIV PiControl = 6)",
+  gpioChipHint: "auto (แนะนำสำหรับ CM4/CM5)",
+  gpioPinLabel: "ขา GPIO ควบคุมไฟ Mini PCIe (Cytron IRIV = 6)",
   gpioPulseLabel: "ระยะเวลาตัดไฟ (วินาที)",
   detectedPortsTitle: "พอร์ต Serial ที่ตรวจพบในระบบ",
+  portKindModem: "4G Modem",
+  portKindOnboard: "Onboard RS485/RS232",
+  portKindUsb: "USB Serial",
   securityTitle: "เปลี่ยนรหัสผ่านผู้ดูแลระบบ (Admin)",
   currentPass: "รหัสผ่านปัจจุบัน",
   newPass: "รหัสผ่านใหม่ (อย่างน้อย 6 ตัวอักษร)",
@@ -373,7 +380,7 @@ export const th = {
 
   // Remote Support & Web Terminal
   remoteTitle: "Remote Support ผ่าน Cloudflare Tunnel",
-  remoteSubtitle: "เปิดลิงก์ HTTPS ชั่วคราวเพื่อให้ทีมซัพพอร์ตรีโมทเข้ามาช่วยตั้งค่าบอร์ด IRIV PiControl ได้ทันทีโดยไม่ต้องเปิด Port Forward",
+  remoteSubtitle: "เปิดลิงก์ HTTPS ชั่วคราวเพื่อให้ทีมซัพพอร์ตรีโมทเข้ามาช่วยตั้งค่าบอร์ด Cytron IRIV ได้ทันทีโดยไม่ต้องเปิด Port Forward",
   remoteBannerActive: "กำลังเปิด Remote Support อยู่",
   remoteBannerManage: "จัดการ",
   remoteBannerStop: "ปิดทันที",
@@ -420,7 +427,7 @@ export const th = {
   remoteLoginHint: "สำหรับทีมซัพพอร์ต: ใช้ชื่อผู้ใช้ support คู่กับรหัสชั่วคราวจากลูกค้า",
 
   terminalTitle: "Web Terminal (Raspberry Pi Shell)",
-  terminalSubtitle: "เข้าถึง Linux Shell ของบอร์ด IRIV PiControl โดยตรงผ่านเบราว์เซอร์ (ทำงานได้ผ่านทั้ง LAN และ Cloudflare Tunnel)",
+  terminalSubtitle: "เข้าถึง Linux Shell ของบอร์ด Cytron IRIV โดยตรงผ่านเบราว์เซอร์ (ทำงานได้ผ่านทั้ง LAN และ Cloudflare Tunnel)",
   terminalConnected: "เชื่อมต่อแล้ว",
   terminalConnecting: "กำลังเชื่อมต่อ...",
   terminalDisconnected: "ตัดการเชื่อมต่อแล้ว",
@@ -428,7 +435,7 @@ export const th = {
   terminalClear: "ล้างหน้าจอ",
   terminalFullscreen: "เต็มหน้าจอ",
   terminalExitFullscreen: "ออกจากเต็มหน้าจอ",
-  terminalSnippetsTitle: "คำสั่งตรวจสอบด่วน (IRIV PiControl)",
+  terminalSnippetsTitle: "คำสั่งตรวจสอบด่วน (Cytron IRIV)",
 
   // System Auto-Updater
   updaterBannerAvailable: "มีอัปเดต IRIV Manager เวอร์ชันใหม่",
@@ -596,7 +603,7 @@ export const th = {
   oledPixelShift: "เปิด Pixel-Shift ขยับพิกเซลเล็กน้อยกันจอเบิร์น",
   oledButtonTitle: "ปุ่มกดหน้าตัวเครื่อง (GPIO Button)",
   oledButtonEnabled: "เปิดใช้งานการรับค่าปุ่มกด GPIO",
-  oledButtonChip: "GPIO Chip (auto / gpiochip0)",
+  oledButtonChip: "GPIO Chip (แนะนำ auto สำหรับ CM4/CM5)",
   oledButtonPin: "ขา GPIO (ค่าเริ่มต้น IRIV: 4)",
   oledButtonActiveLow: "Active Low (ปุ่มต่อ Pull-up ลง GND)",
   oledButtonLongMs: "ระยะเวลากดค้าง (มิลลิวินาที)",
@@ -618,7 +625,7 @@ export const th = {
   // OLED Buzzer & Alarm Engine
   oledTabAlarms: "Alarm & Buzzer",
   oledBuzzerTitle: "เสียงเตือน Buzzer บนบอร์ด (GPIO 19)",
-  oledBuzzerDesc: "ควบคุม Active Piezo Buzzer บนบอร์ด Cytron IRIV PiControl สำหรับเสียงตอบรับเวลากดปุ่มและเสียงเตือน Alarm",
+  oledBuzzerDesc: "ควบคุม Active Piezo Buzzer บนบอร์ด Cytron IRIV สำหรับเสียงตอบรับเวลากดปุ่มและเสียงเตือน Alarm",
   oledBuzzerEnabled: "เปิดใช้งาน Buzzer",
   oledBuzzerBeepOnBtn: "ส่งเสียงติ๊ดเมื่อกดปุ่ม User (GPIO 4) หน้าเครื่อง",
   oledBuzzerMute: "ปิดเสียงชั่วคราวทั้งหมด (Mute)",
@@ -644,6 +651,7 @@ export const th = {
 
   // Board Power Control, Hardware Extras & Node-RED Service Manager
   boardSerialLabel: "หมายเลขซีเรียล (Serial)",
+  boardCapabilitiesLabel: "ฮาร์ดแวร์บนบอร์ด",
   aiHatLabel: "โมดูล AI HAT+",
   aiHatNotDetected: "ไม่พบโมดูล AI HAT+",
   rebootBoardBtn: "รีบูตบอร์ด",
@@ -653,8 +661,8 @@ export const th = {
   powerConfirmShutdownTitle: "ยืนยันการปิดเครื่อง (Shutdown)?",
   powerConfirmShutdownDesc: "บอร์ดจะปิดระบบอย่างปลอดภัยและดับไฟหน้าจอ OLED คุณจะต้องจ่ายไฟใหม่หรือรีเซ็ตฮาร์ดแวร์ที่หน้างานเพื่อเปิดบอร์ดอีกครั้ง",
   powerShutdownAdminOnly: "เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สั่ง Shutdown ได้",
-  noderedSvcTitle: "การจัดการ Node-RED Service (ลดความซ้ำซ้อน)",
-  noderedSvcDesc: "IRIV Manager ครอบคลุมหน้าที่หลักของ Node-RED โรงงานแล้ว (จอ OLED, Wi-Fi Hotspot, System Telemetry และปุ่ม Shutdown) แนะนำให้ปิด Node-RED เพื่อประหยัด RAM ~100+ MB และลดภาระ CPU",
+  noderedSvcTitle: "การจัดการ Node-RED Service",
+  noderedSvcDesc: "IRIV Manager ทดแทน Node-RED Flow มาตรฐานของ Cytron แล้ว (จอ OLED, Wi-Fi Hotspot, Telemetry และปุ่ม Shutdown) หากคุณมี Flow ใช้งานเอง เช่น I/O, ADS1115 หรือ Modbus ให้เปิด Node-RED ไว้ตามเดิม มิฉะนั้นสามารถปิดเพื่อประหยัด RAM ~100+ MB",
   noderedSvcRunning: "กำลังทำงาน (Active)",
   noderedSvcStopped: "หยุดทำงานแล้ว (Stopped)",
   noderedSvcNotInstalled: "ไม่ได้ติดตั้ง Node-RED",
@@ -664,7 +672,15 @@ export const th = {
   noderedSvcEnableBtn: "เปิดกลับมาทำงาน (Start & Enable)",
   noderedSvcConfirmDisable: "ต้องการหยุดการทำงานและปิด Auto-start ของ nodered.service หรือไม่? (คุณสามารถกดเปิดกลับมาได้ทุกเมื่อจากหน้านี้)",
   noderedSvcBannerRunning: "Node-RED ยังทำงานอยู่เบื้องหลัง",
+  noderedSvcBannerConflict: "Node-RED กำลังทำงานและมี Flow ชนกับ IRIV Manager (OLED/Wi-Fi)",
+  noderedSvcBannerInfo: "Node-RED กำลังทำงาน (เฉพาะ Flow มาตรฐาน — สามารถปิดเพื่อประหยัด RAM ได้)",
   noderedSvcManageLink: "จัดการใน Settings",
+  noderedCustomFlowsWarnTitle: "ตรวจพบ Custom Flow ของผู้ใช้ใน Node-RED!",
+  noderedCustomFlowsWarnDesc: "การปิด Node-RED จะหยุดการทำงานของ Flow ที่คุณสร้างเองเหล่านี้ทันที (เช่น I/O, Modbus, ADS1115)",
+  noderedCustomTabsLabel: "แท็บที่ตรวจพบ:",
+  noderedCustomNodesLabel: "จำนวน Custom Node:",
+  oledNoWifiTag: "(ไม่มี Wi-Fi)",
+  oledI2cScanHint: "ผลการสแกน I2C (คลิกอุปกรณ์ OLED เพื่อเลือก — ชิปบนบอร์ดอื่นแสดงแบบอ่านอย่างเดียว):",
   oledButtonShutdownHoldEnabled: "เปิดใช้การกดปุ่มค้างเพื่อ Shutdown (3 ระดับ + นับถอยหลังบน OLED)",
   oledButtonShutdownHoldMs: "เวลากดค้างสำหรับ Shutdown (ms)",
   oledButtonShutdownHint: "กดสั้น (<1.5 วิ): เปลี่ยนหน้า/ปิดเสียง • กดค้างแล้วปล่อย (1.5–2.5 วิ): Long Press • กดค้างต่อจนครบ 5 วิ (จอนับถอยหลัง): Shutdown",

@@ -1,0 +1,12 @@
+# Prevent ModemManager from claiming AT command serial ports on Cytron IRIV Series cellular modems.
+# Prefixed 78- so it runs BEFORE ModemManager's 80-mm-candidate.rules.
+# Quectel (EC25 / EG25-G / EC200U / EM05 / RM500Q)
+ACTION=="add|change|move|bind", SUBSYSTEMS=="usb", ATTRS{idVendor}=="2c7c", ENV{ID_MM_DEVICE_IGNORE}="1"
+# SIMCom (SIM7600 / SIM7080 / SIM8200)
+ACTION=="add|change|move|bind", SUBSYSTEMS=="usb", ATTRS{idVendor}=="1e0e", ENV{ID_MM_DEVICE_IGNORE}="1"
+# Huawei (ME909s / MU709)
+ACTION=="add|change|move|bind", SUBSYSTEMS=="usb", ATTRS{idVendor}=="12d1", ENV{ID_MM_DEVICE_IGNORE}="1"
+# Sierra Wireless (MC7455 / EM7455)
+ACTION=="add|change|move|bind", SUBSYSTEMS=="usb", ATTRS{idVendor}=="1199", ENV{ID_MM_DEVICE_IGNORE}="1"
+# Qualcomm (MDM9x07 / SDX55 reference)
+ACTION=="add|change|move|bind", SUBSYSTEMS=="usb", ATTRS{idVendor}=="05c6", ENV{ID_MM_DEVICE_IGNORE}="1"

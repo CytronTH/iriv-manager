@@ -22,6 +22,10 @@ DRIVER_TO_USB_MODE: dict[str, str] = {
     "rndis_host": "RNDIS",
 }
 
+KNOWN_MODEM_VIDS: set[str] = {"2c7c", "1e0e", "12d1", "1199", "05c6", "2dee", "19d2"}
+GENERIC_USB_NET_DRIVERS: set[str] = {"cdc_ether", "cdc_ncm", "rndis_host"}
+SYS_CLASS_NET = Path("/sys/class/net")
+
 USB_MODE_DEFAULT_IFACE: dict[str, str] = {
     "QMI": "wwan0",
     "MBIM": "wwan0",
@@ -30,6 +34,31 @@ USB_MODE_DEFAULT_IFACE: dict[str, str] = {
 }
 
 QMI_STATE_FILE = Path("/run/iriv-manager-qmi.json")
+
+
+def _read_netdev_usb_vid(iface: str) -> str:
+    """Walk /sys/class/net/<iface>/device parents (up to 4 levels) for USB idVendor."""
+    if not iface:
+        return ""
+    dev_path = SYS_CLASS_NET / iface / "device"
+    if not dev_path.exists():
+        return ""
+    try:
+        cur = dev_path.resolve()
+    except Exception:
+        cur = dev_path
+    for _ in range(5):
+        vid_file = cur / "idVendor"
+        try:
+            if vid_file.is_file():
+                return vid_file.read_text(encoding="utf-8", errors="ignore").strip().lower()
+        except Exception:
+            pass
+        parent = cur.parent
+        if parent == cur:
+            break
+        cur = parent
+    return ""
 
 
 def _run_cmd(cmd: list[str], timeout: int = 10) -> tuple[int, str, str]:
@@ -43,9 +72,20 @@ def _run_cmd(cmd: list[str], timeout: int = 10) -> tuple[int, str, str]:
 class NetworkManagerAdapter:
     """Manages Raspberry Pi OS cellular/ethernet interfaces across QMI, MBIM, ECM, and RNDIS modes."""
 
+    @staticmethod
+    def _detect_backend(mock: bool = False) -> str:
+        """Select 'nmcli' only when NetworkManager is installed AND actively running."""
+        if mock:
+            return "mock"
+        if shutil.which("nmcli"):
+            rc, out, _ = _run_cmd(["nmcli", "-t", "-f", "RUNNING", "general"], timeout=5)
+            if rc == 0 and out.strip().lower() == "running":
+                return "nmcli"
+        return "ip"
+
     def __init__(self, mock: bool = False) -> None:
         self.mock = mock
-        self._backend: str = "mock" if mock else ("nmcli" if shutil.which("nmcli") else "ip")
+        self._backend: str = self._detect_backend(mock=mock)
         self._qmi_sessions: dict[str, dict[str, str]] = self._load_qmi_state()
         self.board_state_provider: Any = None
         # Mock state
@@ -135,7 +175,54 @@ class NetworkManagerAdapter:
     def interface_exists(self, iface: str) -> bool:
         if self.mock:
             return True
-        return bool(iface) and Path(f"/sys/class/net/{iface}").exists()
+        return bool(iface) and (SYS_CLASS_NET / iface).exists()
+
+    @staticmethod
+    def _read_netdev_driver(iface: str) -> str:
+        if not iface:
+            return ""
+        drv_link = SYS_CLASS_NET / iface / "device" / "driver"
+        try:
+            if drv_link.exists():
+                return drv_link.resolve().name
+        except Exception:
+            pass
+        return ""
+
+    def _classify_interface_role(
+        self,
+        name: str,
+        cell_name: str,
+        detected_cell_name: str,
+        eth_name: str,
+    ) -> str:
+        """Classify a Linux netdev role without hijacking USB3 GbE NICs (e.g. EdgeAI eth1)."""
+        drv = self._read_netdev_driver(name)
+        if name in ("eth0", "eth1"):
+            vid = _read_netdev_usb_vid(name)
+            if vid in KNOWN_MODEM_VIDS and (name == detected_cell_name or drv in DRIVER_TO_USB_MODE):
+                return "cellular"
+            return "ethernet"
+
+        if drv in GENERIC_USB_NET_DRIVERS:
+            vid = _read_netdev_usb_vid(name)
+            if vid in KNOWN_MODEM_VIDS:
+                return "cellular"
+            if name == eth_name or name.startswith(("eth", "en")):
+                return "ethernet"
+            return "other"
+
+        if (
+            (detected_cell_name and name == detected_cell_name)
+            or (cell_name and name == cell_name)
+            or name.startswith(("usb", "wwan", "ppp"))
+        ):
+            return "cellular"
+        if name == eth_name or name.startswith(("eth", "en")):
+            return "ethernet"
+        if name.startswith("wlan"):
+            return "wifi"
+        return "other"
 
     def detect_cellular_device(
         self,
@@ -160,7 +247,7 @@ class NetworkManagerAdapter:
                 "control_device": "/dev/cdc-wdm0" if mode in ("QMI", "MBIM") else None,
             }
 
-        net_root = Path("/sys/class/net")
+        net_root = SYS_CLASS_NET
         if not net_root.is_dir():
             return None
 
@@ -173,15 +260,22 @@ class NetworkManagerAdapter:
             if name == "lo":
                 continue
 
-            drv = ""
-            drv_link = entry / "device" / "driver"
-            try:
-                if drv_link.exists():
-                    drv = drv_link.resolve().name
-            except Exception:
-                drv = ""
-
+            drv = self._read_netdev_driver(name)
             mode = DRIVER_TO_USB_MODE.get(drv)
+
+            # Generic USB Ethernet drivers (cdc_ether, cdc_ncm, rndis_host) are also used by
+            # USB3 GbE NICs (e.g. ASIX/Realtek on IRIV EdgeAI eth1). Require a known modem VID!
+            if drv in GENERIC_USB_NET_DRIVERS:
+                usb_vid = _read_netdev_usb_vid(name)
+                if usb_vid not in KNOWN_MODEM_VIDS:
+                    continue
+
+            # Never classify eth0 or eth1 as cellular unless backed by a known USB cellular modem VID
+            if name in ("eth0", "eth1"):
+                usb_vid = _read_netdev_usb_vid(name)
+                if usb_vid not in KNOWN_MODEM_VIDS:
+                    continue
+
             ctrl_dev: str | None = None
             if mode in ("QMI", "MBIM"):
                 usbmisc = entry / "device" / "usbmisc"
@@ -439,45 +533,46 @@ class NetworkManagerAdapter:
                 }
             )
 
-            # Wi-Fi interface (wlan0)
-            w_mode = wifi_cfg.get("mode", "ap")
-            w_metric = int(wan_plan.get("wlan0", {}).get("metric", 300))
-            if w_mode == "ap":
-                ap_dhcp = wifi_cfg.get("ap_dhcp") or {}
-                w_ip = ap_dhcp.get("gateway_ip", "10.42.0.1")
-                w_prefix = int(ap_dhcp.get("prefix_length", 24))
-                w_gw = ""
-                w_state = "UP"
-                w_ip_mode = "ap"
-            elif w_mode == "client":
-                w_ip = overlay.get("wifi_ip") or "192.168.100.42"
-                w_prefix = 24
-                w_gw = "192.168.100.1"
-                w_state = "UP"
-                w_ip_mode = "dhcp"
-            else:
-                w_ip = ""
-                w_prefix = 24
-                w_gw = ""
-                w_state = "DOWN"
-                w_ip_mode = "disabled"
+            # Wi-Fi interface (wlan0) — omit when board has no Wi-Fi hardware
+            if overlay.get("wifi_available", True):
+                w_mode = wifi_cfg.get("mode", "ap")
+                w_metric = int(wan_plan.get("wlan0", {}).get("metric", 300))
+                if w_mode == "ap":
+                    ap_dhcp = wifi_cfg.get("ap_dhcp") or {}
+                    w_ip = ap_dhcp.get("gateway_ip", "10.42.0.1")
+                    w_prefix = int(ap_dhcp.get("prefix_length", 24))
+                    w_gw = ""
+                    w_state = "UP"
+                    w_ip_mode = "ap"
+                elif w_mode == "client":
+                    w_ip = overlay.get("wifi_ip") or "192.168.100.42"
+                    w_prefix = 24
+                    w_gw = "192.168.100.1"
+                    w_state = "UP"
+                    w_ip_mode = "dhcp"
+                else:
+                    w_ip = ""
+                    w_prefix = 24
+                    w_gw = ""
+                    w_state = "DOWN"
+                    w_ip_mode = "disabled"
 
-            result.append(
-                {
-                    "name": "wlan0",
-                    "role": "wifi",
-                    "state": w_state,
-                    "ipv4": w_ip,
-                    "prefix_length": w_prefix,
-                    "gateway": w_gw,
-                    "dns": ["8.8.8.8"] if w_gw else [],
-                    "metric": w_metric if w_gw else 0,
-                    "ip_mode": w_ip_mode,
-                    "mac": "d8:3a:dd:4c:10:9a",
-                    "rx_bytes": 5_180_000,
-                    "tx_bytes": 2_090_000,
-                }
-            )
+                result.append(
+                    {
+                        "name": "wlan0",
+                        "role": "wifi",
+                        "state": w_state,
+                        "ipv4": w_ip,
+                        "prefix_length": w_prefix,
+                        "gateway": w_gw,
+                        "dns": ["8.8.8.8"] if w_gw else [],
+                        "metric": w_metric if w_gw else 0,
+                        "ip_mode": w_ip_mode,
+                        "mac": "d8:3a:dd:4c:10:9a",
+                        "rx_bytes": 5_180_000,
+                        "tx_bytes": 2_090_000,
+                    }
+                )
         return result
 
     def _read_sys_stat(self, iface: str, stat: str) -> int:
@@ -520,13 +615,12 @@ class NetworkManagerAdapter:
                     prefix = int(addr.get("prefixlen", 24))
                     break
 
-            role = "other"
-            if name in (cell_name, detected_cell_name) or name.startswith(("usb", "wwan", "ppp")):
-                role = "cellular"
-            elif name == eth_name or name.startswith(("eth", "en")):
-                role = "ethernet"
-            elif name.startswith("wlan"):
-                role = "wifi"
+            role = self._classify_interface_role(
+                name=name,
+                cell_name=cell_name,
+                detected_cell_name=detected_cell_name,
+                eth_name=eth_name,
+            )
 
             # Raw-IP wwan interfaces often report operstate UNKNOWN when UP with an IP
             operstate = item.get("operstate", "UNKNOWN")
@@ -636,10 +730,10 @@ class NetworkManagerAdapter:
                         }
                     )
 
-                # wlan0 default route (only when Wi-Fi is in client mode and WAN enabled)
+                # wlan0 default route (only when Wi-Fi hardware exists, in client mode, and WAN enabled)
                 wifi_cfg = bcfg.get("wifi") or {}
                 w_plan = wan_plan.get("wlan0")
-                if wifi_cfg.get("mode") == "client" and w_plan and w_plan["enabled"]:
+                if overlay.get("wifi_available", True) and wifi_cfg.get("mode") == "client" and w_plan and w_plan["enabled"]:
                     default_routes.append(
                         {
                             "dst": "default",

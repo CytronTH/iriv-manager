@@ -21,6 +21,8 @@ KNOWN_MODEM_VIDS: dict[int, str] = {
     0x12D1: "Huawei",
     0x1199: "Sierra Wireless",
     0x05C6: "Qualcomm",
+    0x2DEE: "MeiG",
+    0x19D2: "ZTE",
 }
 
 # USB-to-serial bridges (e.g. IRIV PiControl onboard RS485 Dual_Serial) that must NOT be auto-probed as modems
@@ -66,6 +68,14 @@ def scan_serial_ports() -> list[dict[str, str | int | None]]:
     for p in list_ports.comports():
         vid_int = p.vid or 0
         vendor = KNOWN_MODEM_VIDS.get(vid_int)
+        is_known = 1 if vendor else 0
+        dev_str = str(p.device or "")
+        if is_known:
+            port_kind = "cellular_modem"
+        elif dev_str.startswith("/dev/ttyACM") or "ttyACM" in dev_str:
+            port_kind = "onboard_serial"
+        else:
+            port_kind = "usb_serial"
         discovered.append(
             {
                 "device": p.device,
@@ -74,8 +84,9 @@ def scan_serial_ports() -> list[dict[str, str | int | None]]:
                 "vid": f"{p.vid:04x}" if p.vid else None,
                 "pid": f"{p.pid:04x}" if p.pid else None,
                 "interface": p.interface or "",
-                "is_known_modem": 1 if vendor else 0,
+                "is_known_modem": is_known,
                 "is_non_modem_bridge": 1 if vid_int in NON_MODEM_VIDS else 0,
+                "port_kind": port_kind,
             }
         )
 
@@ -115,15 +126,13 @@ class SerialATTransport:
             if p.get("is_known_modem"):
                 candidates.append(str(p["device"]))
 
-        # 2. Fallback to existing /dev/ttyUSB* ports that are NOT known USB-to-RS485 bridges
+        # 2. Fallback to scanned /dev/ttyUSB* ports that are NOT known USB-to-serial bridges
+        #    (never blindly probe /dev/ttyUSB2 or /dev/ttyUSB3, which may be FTDI/CH340/CP210x RS485!)
         if not candidates:
             for p in scanned:
                 dev = str(p["device"])
                 if not p.get("is_non_modem_bridge") and "ttyUSB" in dev:
                     candidates.append(dev)
-            for fallback in ("/dev/ttyUSB2", "/dev/ttyUSB3"):
-                if fallback not in candidates and os.path.exists(fallback):
-                    candidates.append(fallback)
 
         return candidates
 

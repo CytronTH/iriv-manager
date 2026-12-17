@@ -1,4 +1,4 @@
-"""Active piezo buzzer controller for Cytron IRIV PiControl (GPIO 19, Active-HIGH, libgpiod v1/v2)."""
+"""Active piezo buzzer controller for Cytron IRIV Series (GPIO 19, Active-HIGH, libgpiod v1/v2)."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ import shutil
 import subprocess
 from typing import Any
 
-from app.modules.cellular.gpio_power import detect_gpio_chip
+from app.modules.cellular.gpio_power import _CLI_SYNTAX_ERR_RE, _detect_gpioset_version, detect_gpio_chip
 from app.modules.oled.oled_button import _inspect_gpio_consumer
 
 # Sequence of (on_ms, off_ms) pulses per named pattern
@@ -86,33 +86,47 @@ class BuzzerController:
         def _try_v2() -> subprocess.CompletedProcess[str]:
             return subprocess.run([gpioset, "-t0", "-c", chip, f"{self.gpio_pin}={val}"], capture_output=True, text=True, timeout=4)
 
+        def _raise_with_consumer(err_txt: str) -> None:
+            err = err_txt.strip() or "gpioset failed"
+            if "busy" in err.lower():
+                info = _inspect_gpio_consumer(chip, self.gpio_pin)
+                if info:
+                    err = f"{err} ({info})"
+            raise RuntimeError(err)
+
+        if self._gpioset_mode is None:
+            self._gpioset_mode = _detect_gpioset_version(gpioset)
+
+        if self._gpioset_mode == "v2":
+            p2 = _try_v2()
+            if p2.returncode == 0:
+                return
+            _raise_with_consumer(p2.stderr or p2.stdout)
+
         if self._gpioset_mode == "v1":
-            proc = _try_v1()
-            if proc.returncode == 0:
+            p1 = _try_v1()
+            if p1.returncode == 0:
                 return
-            self._gpioset_mode = None
-        elif self._gpioset_mode == "v2":
-            proc = _try_v2()
-            if proc.returncode == 0:
-                return
-            self._gpioset_mode = None
+            _raise_with_consumer(p1.stderr or p1.stdout)
+
+        # Unknown version fallback: try v2 then v1, surfacing real runtime errors (e.g. EBUSY) over syntax errors
+        p2 = _try_v2()
+        if p2.returncode == 0:
+            self._gpioset_mode = "v2"
+            return
 
         p1 = _try_v1()
         if p1.returncode == 0:
             self._gpioset_mode = "v1"
             return
 
-        p2 = _try_v2()
-        if p2.returncode == 0:
-            self._gpioset_mode = "v2"
-            return
-
-        err = p1.stderr.strip() or p2.stderr.strip() or "gpioset failed"
-        if "busy" in err.lower():
-            info = _inspect_gpio_consumer(chip, self.gpio_pin)
-            if info:
-                err = f"{err} ({info})"
-        raise RuntimeError(err)
+        err2 = p2.stderr.strip()
+        err1 = p1.stderr.strip()
+        if err2 and not _CLI_SYNTAX_ERR_RE.search(err2):
+            _raise_with_consumer(err2)
+        if err1 and not _CLI_SYNTAX_ERR_RE.search(err1):
+            _raise_with_consumer(err1)
+        _raise_with_consumer(err2 or err1)
 
     async def _set_gpio(self, on: bool) -> None:
         try:

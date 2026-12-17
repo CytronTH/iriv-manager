@@ -1,4 +1,4 @@
-"""IRIV PiControl system telemetry and power control service."""
+"""Cytron IRIV series system telemetry, board auto-detection, and power control service."""
 
 from __future__ import annotations
 
@@ -14,20 +14,273 @@ from pathlib import Path
 from typing import Any, Literal
 
 PowerAction = Literal["reboot", "shutdown"]
+BoardFamily = Literal["picontrol", "edgeai", "unknown"]
+SomModel = Literal["CM4", "CM5", "Unknown"]
+
+_BOARD_OVERRIDE_MAP: dict[str, tuple[BoardFamily, SomModel, str]] = {
+    "picontrol_cm4": ("picontrol", "CM4", "IRIV PiControl CM4"),
+    "iriv_picontrol_cm4": ("picontrol", "CM4", "IRIV PiControl CM4"),
+    "picontrol_cm5": ("picontrol", "CM5", "IRIV PiControl CM5"),
+    "iriv_picontrol_cm5": ("picontrol", "CM5", "IRIV PiControl CM5"),
+    "edgeai_cm5": ("edgeai", "CM5", "IRIV EdgeAI CM5"),
+    "iriv_edgeai_cm5": ("edgeai", "CM5", "IRIV EdgeAI CM5"),
+}
 
 
 class SystemService:
-    """Collects IRIV PiControl (Raspberry Pi CM4/CM5) system health metrics and handles power actions."""
+    """Collects Cytron IRIV (PiControl CM4/CM5 & EdgeAI CM5) health metrics and handles power actions."""
 
-    def __init__(self, mode: str = "mock") -> None:
+    def __init__(
+        self,
+        mode: str = "mock",
+        *,
+        sys_root: Path | None = None,
+        proc_root: Path | None = None,
+        dev_root: Path | None = None,
+    ) -> None:
         self.mode = mode
+        self._sys_root = sys_root or Path("/sys")
+        self._proc_root = proc_root or Path("/proc")
+        self._dev_root = dev_root or Path("/dev")
         self._started_at = time.monotonic()
         self._prev_cpu_total: int | None = None
         self._prev_cpu_idle: int | None = None
+        self._last_cpu_percent: float = 0.0
         self._serial_cache: str | None = None
         self._ai_hat_cache: dict[str, Any] | None = None
+        self._board_profile_cache: dict[str, Any] | None = None
         self._last_power_action: dict[str, Any] | None = None
         self._pending_power_task: asyncio.Task[None] | None = None
+
+    @staticmethod
+    def _build_capabilities(board_family: BoardFamily, has_wifi: bool) -> dict[str, bool]:
+        is_picontrol = board_family == "picontrol"
+        is_edgeai = board_family == "edgeai"
+        return {
+            "has_wifi": bool(has_wifi),
+            "has_ai_hat_slot": is_edgeai,
+            "has_rtc_pcf85063": is_picontrol,
+            "has_adc_ads1115": is_picontrol,
+            "has_rs232": is_picontrol,
+            "has_pwm_lighting": is_edgeai,
+            "has_minipcie_reset_gpio5": is_edgeai,
+        }
+
+    @staticmethod
+    def _parse_board_override() -> tuple[BoardFamily, SomModel, str] | None:
+        raw = (os.getenv("IRIVM_BOARD_MODEL") or os.getenv("PICM_BOARD_MODEL") or "").strip()
+        if not raw:
+            return None
+        key = raw.lower().replace("-", "_").replace(" ", "_")
+        return _BOARD_OVERRIDE_MAP.get(key)
+
+    def _read_dt_text(self, rel_path: str) -> str:
+        p = self._proc_root / rel_path
+        if not p.is_file():
+            return ""
+        try:
+            return p.read_bytes().replace(b"\x00", b" ").decode("utf-8", errors="ignore").strip()
+        except Exception:
+            return ""
+
+    def _detect_has_wifi(self) -> bool:
+        if (self._sys_root / "class" / "net" / "wlan0").exists():
+            return True
+        ieee_dir = self._sys_root / "class" / "ieee80211"
+        if ieee_dir.is_dir():
+            try:
+                if any(ieee_dir.glob("phy*")):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _has_pcf85063_rtc(self) -> bool:
+        rtc_dir = self._sys_root / "class" / "rtc"
+        if rtc_dir.is_dir():
+            for name_file in rtc_dir.glob("rtc*/name"):
+                try:
+                    if "pcf85063" in name_file.read_text(encoding="utf-8", errors="ignore").strip().lower():
+                        return True
+                except Exception:
+                    continue
+        i2c_dir = self._sys_root / "bus" / "i2c" / "devices"
+        if i2c_dir.is_dir():
+            for name_file in i2c_dir.glob("*-0051/name"):
+                try:
+                    if "pcf85063" in name_file.read_text(encoding="utf-8", errors="ignore").strip().lower():
+                        return True
+                except Exception:
+                    continue
+        return False
+
+    def _has_ads1115_adc(self) -> bool:
+        return (self._sys_root / "bus" / "i2c" / "devices" / "1-0048").exists()
+
+    def _has_dual_uart_tty_acm(self) -> bool:
+        acm0 = self._sys_root / "class" / "tty" / "ttyACM0" / "device"
+        acm1 = self._sys_root / "class" / "tty" / "ttyACM1" / "device"
+        if not (acm0.exists() and acm1.exists()):
+            return False
+        try:
+            tty_root = (self._sys_root / "class" / "tty").resolve()
+            r0 = acm0.resolve()
+            r1 = acm1.resolve()
+            p0 = r0.parent
+            p1 = r1.parent
+            if p0 == p1 and p0 != tty_root and r0 != r1:
+                return True
+            if (
+                p0.parent == p1.parent
+                and ":" in p0.name
+                and ":" in p1.name
+                and p0.name.split(":", 1)[0] == p1.name.split(":", 1)[0]
+            ):
+                return True
+        except Exception:
+            return False
+        return False
+
+    def _read_pci_vendors(self) -> set[str]:
+        vendors: set[str] = set()
+        pci_dir = self._sys_root / "bus" / "pci" / "devices"
+        if not pci_dir.is_dir():
+            return vendors
+        for vf in pci_dir.glob("*/vendor"):
+            try:
+                val = vf.read_text(encoding="utf-8", errors="ignore").strip().lower()
+                if val:
+                    vendors.add(val)
+            except Exception:
+                continue
+        return vendors
+
+    def _has_edgeai_eth1_usb3(self) -> bool:
+        eth1_dev = self._sys_root / "class" / "net" / "eth1" / "device"
+        if not eth1_dev.exists():
+            return False
+        # Check r8152 driver cue via driver symlink or uevent
+        driver_link = eth1_dev / "driver"
+        if driver_link.exists():
+            try:
+                if driver_link.resolve().name.lower() == "r8152":
+                    return True
+            except Exception:
+                pass
+        uevent = eth1_dev / "uevent"
+        if uevent.is_file():
+            try:
+                text = uevent.read_text(encoding="utf-8", errors="ignore").lower()
+                if "driver=r8152" in text:
+                    return True
+            except Exception:
+                pass
+        # Check USB3 SuperSpeed (5000 Mbps) on parent USB device
+        try:
+            cur = eth1_dev.resolve()
+            sys_resolved = self._sys_root.resolve()
+            for _ in range(5):
+                speed_file = cur / "speed"
+                if speed_file.is_file():
+                    try:
+                        if speed_file.read_text(encoding="utf-8", errors="ignore").strip() == "5000":
+                            return True
+                    except Exception:
+                        pass
+                if cur == sys_resolved or cur == cur.parent:
+                    break
+                cur = cur.parent
+        except Exception:
+            pass
+        return False
+
+    def _has_hailo_hardware(self) -> bool:
+        if "0x1e60" in self._read_pci_vendors():
+            return True
+        if self._dev_root.is_dir():
+            try:
+                if any(self._dev_root.glob("hailo*")):
+                    return True
+            except Exception:
+                pass
+        return False
+
+    def _detect_board_profile(self) -> dict[str, Any]:
+        if self._board_profile_cache is not None:
+            return self._board_profile_cache
+
+        dt_model = self._read_dt_text("device-tree/model")
+        dt_compat = self._read_dt_text("device-tree/compatible")
+        override = self._parse_board_override()
+
+        board_family: BoardFamily = "unknown"
+        som_model: SomModel = "Unknown"
+        board_sku = "Cytron IRIV"
+
+        if override is not None:
+            board_family, som_model, board_sku = override
+            has_wifi = True if self.mode == "mock" else self._detect_has_wifi()
+            if self.mode == "mock" and not dt_model:
+                dt_model = f"Raspberry Pi {som_model}"
+        elif self.mode == "mock":
+            board_family = "edgeai"
+            som_model = "CM5"
+            board_sku = "IRIV EdgeAI CM5"
+            has_wifi = True
+            dt_model = "Raspberry Pi CM5"
+        else:
+            has_wifi = self._detect_has_wifi()
+            dt_model_l = dt_model.lower()
+            dt_compat_l = dt_compat.lower()
+
+            if "compute module 4" in dt_model_l or "bcm2711" in dt_compat_l:
+                som_model = "CM4"
+                board_family = "picontrol"
+                board_sku = "IRIV PiControl CM4"
+            elif "compute module 5" in dt_model_l or "bcm2712" in dt_compat_l:
+                som_model = "CM5"
+                has_picontrol_cue = (
+                    self._has_pcf85063_rtc()
+                    or self._has_ads1115_adc()
+                    or self._has_dual_uart_tty_acm()
+                )
+                if has_picontrol_cue:
+                    board_family = "picontrol"
+                    board_sku = "IRIV PiControl CM5"
+                else:
+                    pci_vendors = self._read_pci_vendors()
+                    has_edgeai_cue = (
+                        "0x1e60" in pci_vendors
+                        or "0x1b21" in pci_vendors
+                        or self._has_edgeai_eth1_usb3()
+                    )
+                    if has_edgeai_cue:
+                        board_family = "edgeai"
+                        board_sku = "IRIV EdgeAI CM5"
+                    else:
+                        board_family = "unknown"
+                        board_sku = "Cytron IRIV"
+            else:
+                som_model = "Unknown"
+                board_family = "unknown"
+                board_sku = "Cytron IRIV"
+
+        base_label = board_sku if board_sku.startswith("Cytron ") else f"Cytron {board_sku}"
+        board_model = f"{base_label} ({dt_model})" if dt_model else base_label
+
+        profile: dict[str, Any] = {
+            "board_family": board_family,
+            "som_model": som_model,
+            "board_sku": board_sku,
+            "board_model": board_model,
+            "capabilities": self._build_capabilities(board_family, has_wifi),
+        }
+        self._board_profile_cache = profile
+        return profile
+
+    def get_board_profile(self) -> dict[str, Any]:
+        """Return cached board SKU, family, SoM model, and capabilities."""
+        return self._detect_board_profile()
 
     def get_system_info(self) -> dict[str, Any]:
         if self.mode == "mock":
@@ -35,23 +288,40 @@ class SystemService:
         return self._get_linux_system_info()
 
     def _get_mock_system_info(self) -> dict[str, Any]:
+        profile = self._detect_board_profile()
         elapsed = int(time.monotonic() - self._started_at)
         wave = (elapsed % 12) - 6
         cpu_pct = round(18.4 + wave * 0.7, 1)
         temp_c = round(46.2 + wave * 0.15, 1)
-        return {
-            "hostname": "iriv-picontrol-01",
-            "board_model": "Cytron IRIV PiControl (Raspberry Pi CM5)",
-            "serial_number": "a99740e25be10a2b",
-            "ai_hat": {
+        is_edgeai = profile["board_family"] == "edgeai"
+        ai_hat = (
+            {
                 "detected": True,
                 "architecture": "HAILO8",
                 "model": "Hailo-8 (26 TOPS)",
                 "firmware": "4.20.0",
                 "board_name": "Hailo-8",
-            },
+            }
+            if is_edgeai
+            else {
+                "detected": False,
+                "architecture": "",
+                "model": "",
+                "firmware": "",
+                "board_name": "",
+            }
+        )
+        return {
+            "hostname": "iriv-edgeai-01" if is_edgeai else "iriv-picontrol-01",
+            "board_family": profile["board_family"],
+            "som_model": profile["som_model"],
+            "board_sku": profile["board_sku"],
+            "board_model": profile["board_model"],
+            "capabilities": dict(profile["capabilities"]),
+            "serial_number": "a99740e25be10a2b",
+            "ai_hat": ai_hat,
             "os_name": "Raspberry Pi OS (Debian 12 Bookworm) [Simulated]",
-            "kernel": "6.6.51+rpt-rpi-v8",
+            "kernel": "6.6.51+rpt-rpi-2712" if profile["som_model"] == "CM5" else "6.6.51+rpt-rpi-v8",
             "architecture": "aarch64",
             "cpu_cores": 4,
             "cpu_percent": max(5.0, min(95.0, cpu_pct)),
@@ -70,7 +340,7 @@ class SystemService:
     def _read_serial_number(self) -> str:
         if self._serial_cache is not None:
             return self._serial_cache
-        dt_serial = Path("/proc/device-tree/serial-number")
+        dt_serial = self._proc_root / "device-tree" / "serial-number"
         if dt_serial.is_file():
             try:
                 val = dt_serial.read_bytes().replace(b"\x00", b"").decode("utf-8", errors="ignore").strip()
@@ -79,7 +349,7 @@ class SystemService:
                     return val
             except Exception:
                 pass
-        cpuinfo = Path("/proc/cpuinfo")
+        cpuinfo = self._proc_root / "cpuinfo"
         if cpuinfo.is_file():
             try:
                 for line in cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
@@ -93,9 +363,7 @@ class SystemService:
         self._serial_cache = ""
         return ""
 
-    def _detect_ai_hat(self) -> dict[str, Any]:
-        if self._ai_hat_cache is not None:
-            return self._ai_hat_cache
+    def _detect_ai_hat(self, board_family: BoardFamily | None = None) -> dict[str, Any]:
         empty: dict[str, Any] = {
             "detected": False,
             "architecture": "",
@@ -103,57 +371,71 @@ class SystemService:
             "firmware": "",
             "board_name": "",
         }
-        hailortcli = shutil.which("hailortcli")
-        if not hailortcli:
-            self._ai_hat_cache = empty
+        family = board_family or self._detect_board_profile()["board_family"]
+        if family == "picontrol":
             return empty
-        try:
-            proc = subprocess.run(
-                [hailortcli, "fw-control", "identify"],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if proc.returncode != 0:
-                self._ai_hat_cache = empty
-                return empty
-            arch = ""
-            fw = ""
-            board = ""
-            for line in proc.stdout.replace("\x00", "").splitlines():
-                if ":" not in line:
-                    continue
-                k, v = line.split(":", 1)
-                kl = k.strip().lower()
-                val = v.strip()
-                if kl == "device architecture":
-                    arch = val
-                elif kl == "firmware version":
-                    fw = val.split(" ", 1)[0].strip()
-                elif kl == "board name":
-                    board = val
-            if not arch and not board:
-                self._ai_hat_cache = empty
-                return empty
-            model = board or arch
-            arch_u = arch.upper()
-            if arch_u == "HAILO8L":
-                model = "Hailo-8L (13 TOPS)"
-            elif arch_u == "HAILO8":
-                model = "Hailo-8 (26 TOPS)"
-            elif arch_u == "HAILO10H":
-                model = "Hailo-10H"
-            self._ai_hat_cache = {
-                "detected": True,
-                "architecture": arch_u,
-                "model": model,
-                "firmware": fw,
-                "board_name": board,
-            }
+
+        if self._ai_hat_cache is not None:
             return self._ai_hat_cache
-        except Exception:
-            self._ai_hat_cache = empty
-            return empty
+
+        hailortcli = shutil.which("hailortcli")
+        if hailortcli:
+            try:
+                proc = subprocess.run(
+                    [hailortcli, "fw-control", "identify"],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if proc.returncode == 0:
+                    arch = ""
+                    fw = ""
+                    board = ""
+                    for line in proc.stdout.replace("\x00", "").splitlines():
+                        if ":" not in line:
+                            continue
+                        k, v = line.split(":", 1)
+                        kl = k.strip().lower()
+                        val = v.strip()
+                        if kl == "device architecture":
+                            arch = val
+                        elif kl == "firmware version":
+                            fw = val.split(" ", 1)[0].strip()
+                        elif kl == "board name":
+                            board = val
+                    if arch or board:
+                        model = board or arch
+                        arch_u = arch.upper()
+                        if arch_u == "HAILO8L":
+                            model = "Hailo-8L (13 TOPS)"
+                        elif arch_u == "HAILO8":
+                            model = "Hailo-8 (26 TOPS)"
+                        elif arch_u == "HAILO10H":
+                            model = "Hailo-10H"
+                        self._ai_hat_cache = {
+                            "detected": True,
+                            "architecture": arch_u,
+                            "model": model,
+                            "firmware": fw,
+                            "board_name": board,
+                        }
+                        return self._ai_hat_cache
+            except Exception:
+                pass
+
+        # Fallback to PCIe vendor 0x1e60 or /dev/hailo* when hailortcli is missing or busy.
+        # Do not permanently cache so a subsequent call can enrich firmware/model once hailortcli is idle.
+        if self._has_hailo_hardware():
+            return {
+                "detected": True,
+                "architecture": "HAILO",
+                "model": "Hailo AI HAT+",
+                "firmware": "",
+                "board_name": "Hailo PCIe",
+            }
+
+        self._ai_hat_cache = empty
+        return empty
 
     @property
     def last_power_action(self) -> dict[str, Any] | None:
@@ -228,17 +510,12 @@ class SystemService:
         return f"{platform.system()} {platform.release()}"
 
     def _read_board_model(self) -> str:
-        model_file = Path("/proc/device-tree/model")
-        if model_file.is_file():
-            text = model_file.read_bytes().replace(b"\x00", b"").decode("utf-8", errors="ignore").strip()
-            if text:
-                return f"Cytron IRIV PiControl ({text})"
-        return "Cytron IRIV PiControl"
+        return str(self._detect_board_profile()["board_model"])
 
     def _read_cpu_percent(self) -> float:
-        stat_file = Path("/proc/stat")
+        stat_file = self._proc_root / "stat"
         if not stat_file.is_file():
-            return 0.0
+            return self._last_cpu_percent
         try:
             first = stat_file.read_text(encoding="utf-8").splitlines()[0]
             parts = [int(x) for x in first.split()[1:9]]
@@ -249,19 +526,21 @@ class SystemService:
                 self._prev_cpu_idle = idle
                 load1 = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0
                 cores = os.cpu_count() or 1
-                return round(min(100.0, (load1 / cores) * 100.0), 1)
+                self._last_cpu_percent = round(min(100.0, (load1 / cores) * 100.0), 1)
+                return self._last_cpu_percent
             dt = total - self._prev_cpu_total
             di = idle - self._prev_cpu_idle
             self._prev_cpu_total = total
             self._prev_cpu_idle = idle
             if dt <= 0:
-                return 0.0
-            return round(max(0.0, min(100.0, (1.0 - (di / dt)) * 100.0)), 1)
+                return self._last_cpu_percent
+            self._last_cpu_percent = round(max(0.0, min(100.0, (1.0 - (di / dt)) * 100.0)), 1)
+            return self._last_cpu_percent
         except Exception:
-            return 0.0
+            return self._last_cpu_percent
 
     def _read_memory_mb(self) -> tuple[int, int, float]:
-        meminfo = Path("/proc/meminfo")
+        meminfo = self._proc_root / "meminfo"
         if not meminfo.is_file():
             return 0, 0, 0.0
         vals: dict[str, int] = {}
@@ -280,7 +559,21 @@ class SystemService:
         return total_mb, used_mb, pct
 
     def _read_temperature_c(self) -> float | None:
-        thermal = Path("/sys/class/thermal/thermal_zone0/temp")
+        thermal_root = self._sys_root / "class" / "thermal"
+        if thermal_root.is_dir():
+            for zone in sorted(thermal_root.glob("thermal_zone*")):
+                type_file = zone / "type"
+                temp_file = zone / "temp"
+                if not (type_file.is_file() and temp_file.is_file()):
+                    continue
+                try:
+                    ztype = type_file.read_text(encoding="utf-8", errors="ignore").strip().lower()
+                    if ztype == "cpu-thermal":
+                        raw = int(temp_file.read_text(encoding="utf-8").strip())
+                        return round(raw / 1000.0, 1)
+                except Exception:
+                    continue
+        thermal = thermal_root / "thermal_zone0" / "temp"
         if thermal.is_file():
             try:
                 raw = int(thermal.read_text(encoding="utf-8").strip())
@@ -290,7 +583,7 @@ class SystemService:
         return None
 
     def _read_uptime_seconds(self) -> int:
-        up = Path("/proc/uptime")
+        up = self._proc_root / "uptime"
         if up.is_file():
             try:
                 return int(float(up.read_text(encoding="utf-8").split()[0]))
@@ -299,6 +592,7 @@ class SystemService:
         return int(time.monotonic() - self._started_at)
 
     def _get_linux_system_info(self) -> dict[str, Any]:
+        profile = self._detect_board_profile()
         total_mb, used_mb, mem_pct = self._read_memory_mb()
         disk = shutil.disk_usage("/")
         disk_total_gb = round(disk.total / (1024**3), 1)
@@ -308,9 +602,13 @@ class SystemService:
 
         return {
             "hostname": socket.gethostname(),
-            "board_model": self._read_board_model(),
+            "board_family": profile["board_family"],
+            "som_model": profile["som_model"],
+            "board_sku": profile["board_sku"],
+            "board_model": profile["board_model"],
+            "capabilities": dict(profile["capabilities"]),
             "serial_number": self._read_serial_number(),
-            "ai_hat": self._detect_ai_hat(),
+            "ai_hat": self._detect_ai_hat(profile["board_family"]),
             "os_name": self._read_os_pretty_name(),
             "kernel": platform.release(),
             "architecture": platform.machine(),

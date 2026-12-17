@@ -72,3 +72,39 @@ def test_parse_cpin_error_codes() -> None:
     assert BaseModemDriver.parse_cpin(ATResponse("AT+CPIN?", [], "", False, "+CME ERROR: 11")) == "SIM PIN"
     assert BaseModemDriver.parse_cpin(ATResponse("AT+CPIN?", [], "", False, "+CME ERROR: 12")) == "SIM PUK"
     assert BaseModemDriver.parse_cpin(ATResponse("AT+CPIN?", ["+CPIN: READY"], "", True)) == "READY"
+
+
+def test_serial_auto_candidates_skips_non_modem_bridges_and_ttyacm(monkeypatch) -> None:
+    """Verify /dev/ttyACM0, /dev/ttyACM1, and FTDI/CH340 /dev/ttyUSB2 are NEVER auto-probed as cellular modems."""
+    from types import SimpleNamespace
+    import app.modules.cellular.serial_transport as st_mod
+
+    fake_ports = [
+        SimpleNamespace(device="/dev/ttyACM0", description="USB Dual_Serial RS485", manufacturer="QinHeng", vid=0x1A86, pid=0x55D2, interface="RS485"),
+        SimpleNamespace(device="/dev/ttyACM1", description="USB Dual_Serial RS232", manufacturer="QinHeng", vid=0x1A86, pid=0x55D2, interface="RS232"),
+        SimpleNamespace(device="/dev/ttyUSB2", description="FT232R USB UART (RS485)", manufacturer="FTDI", vid=0x0403, pid=0x6001, interface=""),
+    ]
+    monkeypatch.setattr(st_mod, "list_ports", SimpleNamespace(comports=lambda: fake_ports))
+    # Even if /dev/ttyUSB2 and /dev/ttyUSB3 exist on the filesystem, blind fallback must NOT probe them
+    monkeypatch.setattr(st_mod.os.path, "exists", lambda p: p in ("/dev/ttyUSB2", "/dev/ttyUSB3", "/dev/ttyACM0", "/dev/ttyACM1"))
+
+    scanned = st_mod.scan_serial_ports()
+    by_dev = {p["device"]: p for p in scanned}
+    assert by_dev["/dev/ttyACM0"]["port_kind"] == "onboard_serial"
+    assert by_dev["/dev/ttyACM1"]["port_kind"] == "onboard_serial"
+    assert by_dev["/dev/ttyUSB2"]["port_kind"] == "usb_serial"
+    assert by_dev["/dev/ttyUSB2"]["is_non_modem_bridge"] == 1
+
+    transport = st_mod.SerialATTransport(port="auto")
+    assert transport._select_auto_candidates() == []
+
+    # When a real Quectel modem is attached, it is tagged cellular_modem and selected cleanly
+    fake_ports_with_modem = [
+        *fake_ports,
+        SimpleNamespace(device="/dev/ttyUSB3", description="Quectel EC25 AT", manufacturer="Quectel", vid=0x2C7C, pid=0x0125, interface="AT"),
+    ]
+    monkeypatch.setattr(st_mod, "list_ports", SimpleNamespace(comports=lambda: fake_ports_with_modem))
+    scanned2 = st_mod.scan_serial_ports()
+    by_dev2 = {p["device"]: p for p in scanned2}
+    assert by_dev2["/dev/ttyUSB3"]["port_kind"] == "cellular_modem"
+    assert transport._select_auto_candidates() == ["/dev/ttyUSB3"]

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# One-line installer & updater for IRIV Manager on Cytron IRIV PiControl (Raspberry Pi OS)
+# One-line installer & updater for IRIV Manager on Cytron IRIV Series (PiControl / EdgeAI — Raspberry Pi OS)
 #
 # Quick install (default port 8080):
 #   curl -fsSL https://raw.githubusercontent.com/CytronTH/iriv-manager/main/deploy/bootstrap.sh | sudo bash
 #
-# Custom port / password / keep Node-RED / auto-reboot:
+# Custom port / password / Node-RED policy (--keep-nodered or --disable-nodered) / auto-reboot:
 #   curl -fsSL https://raw.githubusercontent.com/CytronTH/iriv-manager/main/deploy/bootstrap.sh | sudo bash -s -- --port 8080 --password mypass --keep-nodered --reboot
 
 REPO_URL="${IRIVM_REPO_URL:-https://github.com/CytronTH/iriv-manager.git}"
@@ -60,7 +60,7 @@ echo "=== [Bootstrap] Running deploy/install.sh ==="
 bash "${SRC_DIR}/deploy/install.sh" ${INSTALL_ARGS[@]+"${INSTALL_ARGS[@]}"}
 
 if [[ "${AUTO_REBOOT}" == "true" ]]; then
-  echo "=== [Bootstrap] Rebooting IRIV PiControl in 5 seconds... ==="
+  echo "=== [Bootstrap] Rebooting Cytron IRIV device in 5 seconds... ==="
   sleep 5
   reboot
 else

@@ -24,13 +24,22 @@ import { useI18n } from "../../i18n";
 
 interface WanRoutingTabProps {
   data: NetworkStateResponse;
+  wifiAvailable?: boolean;
   onReload: () => Promise<void>;
   notify: (type: "success" | "error" | "warn", msg: string) => void;
 }
 
-export const WanRoutingTab: React.FC<WanRoutingTabProps> = ({ data, onReload, notify }) => {
+export const WanRoutingTab: React.FC<WanRoutingTabProps> = ({
+  data,
+  wifiAvailable = true,
+  onReload,
+  notify,
+}) => {
   const { t } = useI18n();
-  const [items, setItems] = useState<WanPriorityItem[]>(data.board_network.wan_priority);
+  const hasWifi = wifiAvailable !== false;
+  const [items, setItems] = useState<WanPriorityItem[]>(() =>
+    data.board_network.wan_priority.filter((it) => hasWifi || it.interface !== "wlan0")
+  );
   const [useCustomMetrics, setUseCustomMetrics] = useState<boolean>(
     data.board_network.use_custom_metrics
   );
@@ -46,9 +55,11 @@ export const WanRoutingTab: React.FC<WanRoutingTabProps> = ({ data, onReload, no
   const [addingRoute, setAddingRoute] = useState(false);
 
   useEffect(() => {
-    setItems(data.board_network.wan_priority);
+    setItems(
+      data.board_network.wan_priority.filter((it) => hasWifi || it.interface !== "wlan0")
+    );
     setUseCustomMetrics(data.board_network.use_custom_metrics);
-  }, [data.board_network.wan_priority, data.board_network.use_custom_metrics]);
+  }, [data.board_network.wan_priority, data.board_network.use_custom_metrics, hasWifi]);
 
   const cellIfaceName = data.config.cellular_interface || "usb0";
   const activePrimaryDev = data.routes.find((r) => r.dst === "default")?.dev || "";
@@ -68,6 +79,8 @@ export const WanRoutingTab: React.FC<WanRoutingTabProps> = ({ data, onReload, no
         return t("wanBlockedAp");
       case "wifi_disabled":
         return t("wanBlockedWifiOff");
+      case "hardware_absent":
+        return t("wanBlockedNoHw");
       case "static_no_gateway":
         return t("wanBlockedNoGw");
       default:
@@ -96,7 +109,11 @@ export const WanRoutingTab: React.FC<WanRoutingTabProps> = ({ data, onReload, no
   const handleSaveWan = async () => {
     setSavingWan(true);
     try {
-      const res = await api.updateWanPriority(items, useCustomMetrics);
+      const hiddenWlan = !hasWifi
+        ? data.board_network.wan_priority.find((it) => it.interface === "wlan0")
+        : undefined;
+      const payloadItems = hiddenWlan ? [...items, { ...hiddenWlan, enabled: false }] : items;
+      const res = await api.updateWanPriority(payloadItems, useCustomMetrics);
       notify(res.ok ? "success" : "warn", res.message);
       await onReload();
     } catch (err) {
@@ -157,8 +174,14 @@ export const WanRoutingTab: React.FC<WanRoutingTabProps> = ({ data, onReload, no
   };
 
   const staticRouteIfaces = Array.from(
-    new Set(["eth0", "eth1", "wlan0", cellIfaceName, ...data.interfaces.map((i) => i.name)])
-  );
+    new Set([
+      "eth0",
+      "eth1",
+      ...(hasWifi ? ["wlan0"] : []),
+      cellIfaceName,
+      ...data.interfaces.map((i) => i.name),
+    ])
+  ).filter((name) => hasWifi || name !== "wlan0");
 
   return (
     <div className="space-y-6">

@@ -22,6 +22,116 @@ KNOWN_IRIV_I2C_DEVICES: dict[int, str] = {
     0x68: "RTC / IMU Sensor",
 }
 
+SYS_I2C_DEVICES = Path("/sys/bus/i2c/devices")
+SYS_CLASS_I2C_DEV = Path("/sys/class/i2c-dev")
+_HDMI_DDC_ADAPTER_HINTS = (
+    "designware hdmi",
+    "vc4-hdmi",
+    "ddc",
+    "brcmstb",
+    "107d508200.i2c",
+    "107d508280.i2c",
+)
+_HDMI_DDC_COMPAT_HINTS = ("brcm,brcmstb-i2c", "hdmi")
+
+
+def parse_i2cdetect_output(stdout: str) -> dict[int, bool]:
+    """Parse `i2cdetect -y <bus>` grid into {address_int: in_use_by_kernel} including `UU` cells."""
+    found: dict[int, bool] = {}
+    for line in stdout.splitlines():
+        if ":" not in line:
+            continue
+        prefix, rest = line.split(":", 1)
+        row_str = prefix.strip().lower()
+        if not re.match(r"^[0-7]0$", row_str):
+            continue
+        row_base = int(row_str, 16)
+        # i2cdetect prints 16 fixed 3-char columns after the colon (" --", " 3c", " UU", "   ")
+        padded = rest if rest.startswith(" ") else f" {rest}"
+        for col in range(16):
+            start = col * 3
+            if start >= len(padded):
+                break
+            cell = padded[start : start + 3].strip().lower()
+            if not cell or cell == "--":
+                continue
+            if cell == "uu":
+                addr = row_base + col
+                if 0x03 <= addr <= 0x77:
+                    found[addr] = True
+            elif re.match(r"^[0-9a-f]{2}$", cell):
+                addr = int(cell, 16)
+                if 0x03 <= addr <= 0x77:
+                    found[addr] = found.get(addr, False)
+    return found
+
+
+def _read_i2c_adapter_name(bus_num: int) -> str:
+    for p in (
+        SYS_I2C_DEVICES / f"i2c-{bus_num}" / "name",
+        SYS_CLASS_I2C_DEV / f"i2c-{bus_num}" / "name",
+    ):
+        try:
+            if p.is_file():
+                return p.read_text(encoding="utf-8", errors="ignore").strip()
+        except Exception:
+            pass
+    return ""
+
+
+def _read_i2c_of_compatible(bus_num: int) -> str:
+    for p in (
+        SYS_CLASS_I2C_DEV / f"i2c-{bus_num}" / "device" / "of_node" / "compatible",
+        SYS_I2C_DEVICES / f"i2c-{bus_num}" / "device" / "of_node" / "compatible",
+        SYS_I2C_DEVICES / f"i2c-{bus_num}" / "of_node" / "compatible",
+    ):
+        try:
+            if p.is_file():
+                raw = p.read_bytes().replace(b"\x00", b" ")
+                return raw.decode("utf-8", errors="ignore").strip()
+        except Exception:
+            pass
+    return ""
+
+
+def _is_hdmi_ddc_bus(bus_num: int) -> bool:
+    """Return True if the I2C bus is an HDMI DDC adapter (e.g. CM5 brcmstb / DesignWare / vc4-hdmi)."""
+    adapter_low = _read_i2c_adapter_name(bus_num).lower()
+    if adapter_low and any(hint in adapter_low for hint in _HDMI_DDC_ADAPTER_HINTS):
+        return True
+    compat_low = _read_i2c_of_compatible(bus_num).lower()
+    if compat_low and any(hint in compat_low for hint in _HDMI_DDC_COMPAT_HINTS):
+        return True
+    return False
+
+
+def _read_sysfs_i2c_bus_devices(bus_num: int) -> dict[int, dict[str, Any]]:
+    """Read kernel-registered I2C devices under /sys/bus/i2c/devices/{bus}-00{addr}/."""
+    devices: dict[int, dict[str, Any]] = {}
+    if not SYS_I2C_DEVICES.is_dir():
+        return devices
+    pat = re.compile(rf"^{bus_num}-00([0-9a-fA-F]{{2}})$")
+    try:
+        for entry in SYS_I2C_DEVICES.iterdir():
+            m = pat.match(entry.name)
+            if not m:
+                continue
+            addr = int(m.group(1), 16)
+            if not (0x03 <= addr <= 0x77):
+                continue
+            name = ""
+            try:
+                name_file = entry / "name"
+                if name_file.is_file():
+                    name = name_file.read_text(encoding="utf-8", errors="ignore").strip()
+            except Exception:
+                pass
+            has_driver = (entry / "driver").exists()
+            devices[addr] = {"name": name, "in_use_by_kernel": has_driver}
+    except Exception:
+        pass
+    return devices
+
 
 def parse_i2c_address(value: str | int) -> int:
     if isinstance(value, int):
@@ -66,9 +176,9 @@ def scan_i2c_buses(mock: bool = False) -> list[dict[str, Any]]:
                 "bus": 1,
                 "device_path": "/dev/i2c-1",
                 "devices": [
-                    {"address": "0x3c", "decimal": 0x3C, "label": KNOWN_IRIV_I2C_DEVICES[0x3C], "is_oled": True},
-                    {"address": "0x48", "decimal": 0x48, "label": KNOWN_IRIV_I2C_DEVICES[0x48], "is_oled": False},
-                    {"address": "0x60", "decimal": 0x60, "label": KNOWN_IRIV_I2C_DEVICES[0x60], "is_oled": False},
+                    {"address": "0x3c", "decimal": 0x3C, "label": KNOWN_IRIV_I2C_DEVICES[0x3C], "is_oled": True, "in_use_by_kernel": False},
+                    {"address": "0x48", "decimal": 0x48, "label": KNOWN_IRIV_I2C_DEVICES[0x48], "is_oled": False, "in_use_by_kernel": False},
+                    {"address": "0x60", "decimal": 0x60, "label": KNOWN_IRIV_I2C_DEVICES[0x60], "is_oled": False, "in_use_by_kernel": False},
                 ],
                 "error": "",
             },
@@ -76,7 +186,7 @@ def scan_i2c_buses(mock: bool = False) -> list[dict[str, Any]]:
                 "bus": 10,
                 "device_path": "/dev/i2c-10",
                 "devices": [
-                    {"address": "0x51", "decimal": 0x51, "label": KNOWN_IRIV_I2C_DEVICES[0x51], "is_oled": False},
+                    {"address": "0x51", "decimal": 0x51, "label": KNOWN_IRIV_I2C_DEVICES[0x51], "is_oled": False, "in_use_by_kernel": True},
                 ],
                 "error": "",
             },
@@ -99,11 +209,23 @@ def scan_i2c_buses(mock: bool = False) -> list[dict[str, Any]]:
     i2cdetect_bin = shutil.which("i2cdetect")
 
     for path_str in bus_paths:
-        suffix = Path(path_str).name.replace("i2c-", "")
+        bus_path = Path(path_str)
+        # Skip udev symlink aliases (e.g. /dev/i2c-6 -> i2c-10, /dev/i2c-11 -> i2c-0) to avoid duplicate buses
+        try:
+            if bus_path.is_symlink():
+                continue
+        except Exception:
+            pass
+        suffix = bus_path.name.replace("i2c-", "")
         if not suffix.isdigit():
             continue
         bus_num = int(suffix)
-        found_addrs: list[int] = []
+
+        # Skip HDMI DDC adapters (CM5 brcm,brcmstb-i2c / 107d508200.i2c / DesignWare / vc4-hdmi)
+        if _is_hdmi_ddc_bus(bus_num):
+            continue
+
+        found_map: dict[int, bool] = {}
         err_msg = ""
 
         if i2cdetect_bin:
@@ -115,14 +237,7 @@ def scan_i2c_buses(mock: bool = False) -> list[dict[str, Any]]:
                     timeout=5,
                 )
                 if proc.returncode == 0:
-                    for line in proc.stdout.splitlines()[1:]:
-                        if ":" not in line:
-                            continue
-                        cells = line.split(":", 1)[1].split()
-                        for cell in cells:
-                            c = cell.strip().lower()
-                            if re.match(r"^[0-9a-f]{2}$", c):
-                                found_addrs.append(int(c, 16))
+                    found_map.update(parse_i2cdetect_output(proc.stdout))
                 else:
                     err_msg = proc.stderr.strip()
             except Exception as exc:
@@ -133,7 +248,7 @@ def scan_i2c_buses(mock: bool = False) -> list[dict[str, Any]]:
                     for addr in range(0x03, 0x78):
                         try:
                             bus.read_byte(addr)
-                            found_addrs.append(addr)
+                            found_map[addr] = False
                         except OSError:
                             continue
             except Exception as exc:
@@ -141,15 +256,27 @@ def scan_i2c_buses(mock: bool = False) -> list[dict[str, Any]]:
         else:
             err_msg = "Neither i2cdetect nor smbus2 is available"
 
-        devices = [
-            {
-                "address": f"0x{addr:02x}",
-                "decimal": addr,
-                "label": KNOWN_IRIV_I2C_DEVICES.get(addr, "Unknown I2C Device"),
-                "is_oled": addr in (0x3C, 0x3D),
-            }
-            for addr in sorted(set(found_addrs))
-        ]
+        # Merge kernel-bound sysfs I2C devices (/sys/bus/i2c/devices/{bus}-00{addr}/name)
+        sysfs_devs = _read_sysfs_i2c_bus_devices(bus_num)
+        for addr, sinfo in sysfs_devs.items():
+            if addr not in found_map:
+                found_map[addr] = bool(sinfo.get("in_use_by_kernel"))
+            elif sinfo.get("in_use_by_kernel"):
+                found_map[addr] = True
+
+        devices = []
+        for addr in sorted(found_map.keys()):
+            sys_name = str((sysfs_devs.get(addr) or {}).get("name") or "")
+            label = KNOWN_IRIV_I2C_DEVICES.get(addr) or sys_name or "Unknown I2C Device"
+            devices.append(
+                {
+                    "address": f"0x{addr:02x}",
+                    "decimal": addr,
+                    "label": label,
+                    "is_oled": addr in (0x3C, 0x3D),
+                    "in_use_by_kernel": bool(found_map[addr]),
+                }
+            )
         results.append(
             {
                 "bus": bus_num,

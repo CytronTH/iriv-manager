@@ -406,6 +406,7 @@ export const OledPage: React.FC<{
   if (!status || !draftConfig || !draftHw) return null;
 
   const badge = stateBadge(status.state);
+  const wifiAvailable = status.wifi_available !== false;
   const apiKey = status.config.push_api.api_key || "<YOUR_API_KEY>";
   const originUrl = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8080";
   const curlExample = `curl -X POST ${originUrl}/api/oled/push \\\n  -H "Content-Type: application/json" \\\n  -H "X-API-Key: ${apiKey}" \\\n  -d '{"title":"PLC ALERT","message":"Tank Level High\\nValue: 92%","priority":"alert","buzzer_pattern":"alarm","ttl_seconds":20}'`;
@@ -921,7 +922,10 @@ export const OledPage: React.FC<{
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
                   >
                     <option value="webui">{t("oledQrSourceWebUi")}</option>
-                    <option value="wifi_ap">{t("oledQrSourceWifiAp")}</option>
+                    <option value="wifi_ap" disabled={!wifiAvailable}>
+                      {t("oledQrSourceWifiAp")}
+                      {!wifiAvailable ? ` ${t("oledNoWifiTag")}` : ""}
+                    </option>
                     <option value="remote">{t("oledQrSourceRemote")}</option>
                     <option value="custom">{t("oledQrSourceCustom")}</option>
                   </select>
@@ -931,7 +935,7 @@ export const OledPage: React.FC<{
                     <label className="block text-[11px] text-slate-600">{t("oledQrWebUiInterface")}</label>
                     <select
                       disabled={!isAdmin}
-                      value={draftConfig.qr_code.webui_interface || "wlan0"}
+                      value={draftConfig.qr_code.webui_interface || "auto"}
                       onChange={(e) =>
                         setDraftConfig({
                           ...draftConfig,
@@ -943,8 +947,8 @@ export const OledPage: React.FC<{
                       }
                       className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
                     >
-                      <option value="wlan0">
-                        {t("oledQrIfWlan0")} ({status.webui_qr_targets?.ips.wlan0 || "No IP"})
+                      <option value="wlan0" disabled={!wifiAvailable}>
+                        {t("oledQrIfWlan0")} ({!wifiAvailable ? "No Wi-Fi" : status.webui_qr_targets?.ips.wlan0 || "No IP"})
                       </option>
                       <option value="eth0">
                         {t("oledQrIfEth0")} ({status.webui_qr_targets?.ips.eth0 || "No IP"})
@@ -960,13 +964,15 @@ export const OledPage: React.FC<{
                     <div className="text-[11px] font-mono text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-200 truncate">
                       <span className="text-slate-400 font-sans mr-1">{t("oledQrResolvedUrl")}:</span>
                       {(() => {
-                        const sel = draftConfig.qr_code.webui_interface || "wlan0";
+                        const sel = draftConfig.qr_code.webui_interface || "auto";
                         const ips = status.webui_qr_targets?.ips;
                         const port = status.webui_qr_targets?.port ?? 8080;
                         let ip = "";
                         if (ips) {
                           if (sel === "auto") {
-                            ip = ips.wlan0 || ips.eth0 || ips.eth1 || ips.cellular || "";
+                            ip = (wifiAvailable ? ips.wlan0 : "") || ips.eth0 || ips.eth1 || ips.cellular || "";
+                          } else if (sel === "wlan0" && !wifiAvailable) {
+                            ip = "";
                           } else {
                             ip = ips[sel] || "";
                           }
@@ -974,7 +980,9 @@ export const OledPage: React.FC<{
                         return ip ? (
                           <strong className="text-emerald-700">http://{ip}:{port}</strong>
                         ) : (
-                          <span className="text-amber-700">No IP on {sel}</span>
+                          <span className="text-amber-700">
+                            {sel === "wlan0" && !wifiAvailable ? "No Wi-Fi hardware" : `No IP on ${sel}`}
+                          </span>
                         );
                       })()}
                     </div>
@@ -1356,7 +1364,7 @@ export const OledPage: React.FC<{
                     onChange={(e) => setDraftHw({ ...draftHw, driver: e.target.value as "ssd1306" | "sh1106" })}
                     className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white"
                   >
-                    <option value="ssd1306">SSD1306 (IRIV PiControl Default)</option>
+                    <option value="ssd1306">SSD1306 (Cytron IRIV Default)</option>
                     <option value="sh1106">SH1106 (1.3" OLED)</option>
                   </select>
                 </div>
@@ -1388,7 +1396,7 @@ export const OledPage: React.FC<{
 
               {scanResult && (
                 <div className="bg-slate-50 rounded-xl p-3 border border-slate-200 space-y-2 text-xs">
-                  <p className="font-semibold text-slate-700">I2C Scan Results (click an OLED address to select):</p>
+                  <p className="font-semibold text-slate-700">{t("oledI2cScanHint")}</p>
                   {scanResult.length === 0 ? (
                     <p className="text-slate-500">No /dev/i2c-* buses found.</p>
                   ) : (
@@ -1399,20 +1407,39 @@ export const OledPage: React.FC<{
                           {b.devices.length === 0 ? (
                             <span className="text-slate-400">No devices</span>
                           ) : (
-                            b.devices.map((d) => (
-                              <button
-                                key={`${b.bus}-${d.address}`}
-                                type="button"
-                                onClick={() => setDraftHw({ ...draftHw, i2c_bus: b.bus, i2c_address: d.address })}
-                                className={`px-2 py-1 rounded-lg border font-mono text-[11px] cursor-pointer ${
-                                  d.is_oled
-                                    ? "bg-emerald-50 border-emerald-300 text-emerald-800 font-bold"
-                                    : "bg-white border-slate-200 text-slate-600"
-                                }`}
-                              >
-                                {d.address} · {d.label}
-                              </button>
-                            ))
+                            b.devices.map((d) =>
+                              d.is_oled ? (
+                                <button
+                                  key={`${b.bus}-${d.address}`}
+                                  type="button"
+                                  onClick={() => setDraftHw({ ...draftHw, i2c_bus: b.bus, i2c_address: d.address })}
+                                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border font-mono text-[11px] cursor-pointer bg-emerald-50 hover:bg-emerald-100 border-emerald-300 text-emerald-800 font-bold"
+                                >
+                                  <span>
+                                    {d.address} · {d.label}
+                                  </span>
+                                  {d.in_use_by_kernel && (
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 text-[10px] font-sans font-semibold">
+                                      Kernel
+                                    </span>
+                                  )}
+                                </button>
+                              ) : (
+                                <span
+                                  key={`${b.bus}-${d.address}`}
+                                  className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border font-mono text-[11px] bg-slate-100 border-slate-200 text-slate-600 select-none"
+                                >
+                                  <span>
+                                    {d.address} · {d.label}
+                                  </span>
+                                  {d.in_use_by_kernel && (
+                                    <span className="px-1.5 py-0.5 rounded bg-sky-100 text-sky-700 text-[10px] font-sans font-semibold">
+                                      Kernel
+                                    </span>
+                                  )}
+                                </span>
+                              )
+                            )
                           )}
                         </div>
                       </div>
@@ -1569,11 +1596,13 @@ export const OledPage: React.FC<{
                       type="text"
                       disabled={!isAdmin}
                       value={draftConfig.button.gpio_chip}
+                      placeholder="auto"
                       onChange={(e) =>
                         setDraftConfig({ ...draftConfig, button: { ...draftConfig.button, gpio_chip: e.target.value } })
                       }
                       className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono"
                     />
+                    <p className="text-[10px] text-slate-400 mt-0.5">{t("gpioChipHint")}</p>
                   </div>
                   <div>
                     <label className="block text-[11px] text-slate-600 mb-1">{t("oledButtonPin")}</label>

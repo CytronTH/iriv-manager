@@ -40,7 +40,7 @@ class AppConfig:
     cookie_secure: bool = False
     serial_port: str = "auto"
     serial_baudrate: int = 115200
-    gpio_chip: str = "gpiochip0"
+    gpio_chip: str = "auto"
     gpio_pin: int = 6
     gpio_pulse_seconds: float = 3.0
     oled_i2c_bus: int = 1
@@ -62,7 +62,7 @@ def load_config() -> AppConfig:
         cookie_secure=_env("IRIVM_COOKIE_SECURE", "PICM_COOKIE_SECURE", "false").lower() == "true",
         serial_port=_env("IRIVM_SERIAL_PORT", "PICM_SERIAL_PORT", "auto"),
         serial_baudrate=int(_env("IRIVM_SERIAL_BAUD", "PICM_SERIAL_BAUD", "115200")),
-        gpio_chip=_env("IRIVM_GPIO_CHIP", "PICM_GPIO_CHIP", "gpiochip0"),
+        gpio_chip=_env("IRIVM_GPIO_CHIP", "PICM_GPIO_CHIP", "auto"),
         gpio_pin=int(_env("IRIVM_GPIO_PIN", "PICM_GPIO_PIN", "6")),
         gpio_pulse_seconds=float(_env("IRIVM_GPIO_PULSE_SEC", "PICM_GPIO_PULSE_SEC", "3.0")),
         oled_i2c_bus=int(_env("IRIVM_OLED_I2C_BUS", "PICM_OLED_I2C_BUS", "1")),

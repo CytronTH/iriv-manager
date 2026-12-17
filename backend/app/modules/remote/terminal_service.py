@@ -34,7 +34,7 @@ class ActiveTerminalSession:
 
 
 class _MockShellSession:
-    """Interactive simulated Raspberry Pi / IRIV PiControl shell for Windows & Mock Mode."""
+    """Interactive simulated Raspberry Pi / Cytron IRIV shell for Windows & Mock Mode."""
 
     PROMPT = "\x1b[1;32mroot@iriv-picontrol\x1b[0m:\x1b[1;34m~\x1b[0m# "
 
@@ -46,7 +46,7 @@ class _MockShellSession:
     def banner(self) -> str:
         return (
             "\x1b[1;36mIRIV Manager Web Terminal (Simulator Mode)\x1b[0m\r\n"
-            "Simulated Raspberry Pi OS shell for Cytron IRIV PiControl (CM4).\r\n"
+            "Simulated Raspberry Pi OS shell for Cytron IRIV.\r\n"
             "Type \x1b[1;33mhelp\x1b[0m for available diagnostic commands, or \x1b[1;33mexit\x1b[0m to close.\r\n\r\n"
             + self.PROMPT
         )
@@ -89,7 +89,7 @@ class _MockShellSession:
             return "\x1b[2J\x1b[H", False
         if cmd == "help":
             return (
-                "Simulated IRIV PiControl commands:\r\n"
+                "Simulated Cytron IRIV commands:\r\n"
                 "  uname -a | hostname | whoami | uptime | free -h | df -h\r\n"
                 "  ip a | ip r | lsusb | nmcli dev status\r\n"
                 "  systemctl status iriv-manager | journalctl -u iriv-manager -n 10\r\n"
@@ -146,7 +146,7 @@ class _MockShellSession:
             ), False
         if cmd.startswith("systemctl status iriv-manager"):
             return (
-                "\x1b[1;32m●\x1b[0m iriv-manager.service - IRIV Manager Web Service (Cytron IRIV PiControl)\r\n"
+                "\x1b[1;32m●\x1b[0m iriv-manager.service - IRIV Manager Web Service (Cytron IRIV)\r\n"
                 "     Loaded: loaded (/etc/systemd/system/iriv-manager.service; enabled)\r\n"
                 "     Active: \x1b[1;32mactive (running)\x1b[0m since Thu 2026-12-17 08:00:00 +07\r\n"
                 "   Main PID: 742 (uvicorn)\r\n"
@@ -166,7 +166,7 @@ class _MockShellSession:
         if "config.txt" in cmd:
             return (
                 "[all]\r\n"
-                "# Enable IRIV PiControl Mini PCIe 4G LTE power on boot\r\n"
+                "# Enable Cytron IRIV Mini PCIe 4G LTE power on boot\r\n"
                 "gpio=6=op,dh\r\n"
             ), False
         if cmd.startswith("ls"):

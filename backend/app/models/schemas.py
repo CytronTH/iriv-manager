@@ -422,7 +422,7 @@ class HardwareSettingsUpdate(BaseModel):
     serial_port: str = Field(default="auto", min_length=1, max_length=64)
     serial_baudrate: int = Field(default=115200, ge=9600, le=921600)
     driver_override: Literal["auto", "quectel", "simcom", "generic"] = "auto"
-    gpio_chip: str = Field(default="gpiochip0", min_length=1, max_length=32)
+    gpio_chip: str = Field(default="auto", min_length=1, max_length=32)
     gpio_pin: int = Field(default=6, ge=0, le=53)
     gpio_pulse_seconds: float = Field(default=3.0, ge=0.5, le=15.0)
 
@@ -532,13 +532,13 @@ class OledDisplayConfigUpdate(BaseModel):
 
 
 class OledCustomTextUpdate(BaseModel):
-    title: str = Field(default="IRIV PiControl", max_length=32)
+    title: str = Field(default="Cytron IRIV", max_length=32)
     lines: list[str] = Field(default_factory=lambda: ["", "", ""], max_length=6)
 
 
 class OledQrConfigUpdate(BaseModel):
     source: Literal["webui", "wifi_ap", "remote", "custom"] = "webui"
-    webui_interface: Literal["wlan0", "eth0", "eth1", "cellular", "auto"] = "wlan0"
+    webui_interface: Literal["wlan0", "eth0", "eth1", "cellular", "auto"] = "auto"
     custom_content: str = Field(default="", max_length=256)
     label: str = Field(default="Web UI", max_length=32)
 

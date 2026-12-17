@@ -335,3 +335,48 @@ def test_real_nodered_flows_file_takeover_and_restore(tmp_path: Path, monkeypatc
     hotspot_restored = next(n for n in restored if n["id"] == "node-hotspot")
     assert hotspot_restored.get("d") is not True
     db.close()
+
+
+def test_non_wifi_board_graceful_handling(authed_client: TestClient) -> None:
+    """Simulate a CM4/CM5 Lite board without Wi-Fi hardware and verify clean non-WiFi behavior."""
+    container = authed_client.app.state.container
+    bn = container.board_network
+
+    # Default mock board has Wi-Fi available
+    net_wifi = authed_client.get("/api/cellular/network").json()
+    assert net_wifi["wifi_available"] is True
+    assert any(i["name"] == "wlan0" for i in net_wifi["interfaces"])
+
+    # Switch to non-WiFi board
+    bn._mock_wifi_available = False
+    try:
+        net = authed_client.get("/api/cellular/network").json()
+        assert net["wifi_available"] is False
+        assert not any(i["name"] == "wlan0" for i in net["interfaces"])
+        assert net["wan_plan"]["wlan0"]["enabled"] is False
+        assert net["wan_plan"]["wlan0"]["blocked_reason"] == "hardware_absent"
+
+        # Trying to apply Wi-Fi config must fail cleanly WITHOUT mutating saved DB config
+        before_wifi_cfg = bn.get_config()["wifi"]
+        upd = authed_client.put(
+            "/api/cellular/network/wifi",
+            json={"interface": "wlan0", "mode": "client", "client_ssid": "GhostNet", "client_password": "secret"},
+        )
+        assert upd.status_code == 200
+        assert upd.json()["ok"] is False
+        assert "No Wi-Fi hardware" in upd.json()["message"]
+        assert bn.get_config()["wifi"] == before_wifi_cfg
+
+        # Wi-Fi scan returns empty list
+        scan = authed_client.get("/api/cellular/network/wifi/scan").json()
+        assert scan["networks"] == []
+
+        # DHCP leases omit wlan0
+        leases = authed_client.get("/api/cellular/network/dhcp-leases").json()["leases"]
+        assert "wlan0" not in leases
+
+        # NAT/Firewall builder omits wlan0 router rules
+        fw = bn.build_nat_firewall_commands(bn.get_config(), [])
+        assert not any("wlan0" in cmd for cmd in fw["iptables_cmds"])
+    finally:
+        bn._mock_wifi_available = True

@@ -32,7 +32,7 @@ async def get_remote_status(
     include_passcode = user.get("role", "admin") == "admin"
     data = container.tunnel.get_status(include_passcode=include_passcode)
     data["active_terminals"] = container.terminal.active_count
-    data["hostname"] = container.system.get_system_info().get("hostname", "iriv-picontrol")
+    data["hostname"] = container.system.get_system_info().get("hostname", "iriv")
     return data
 
 
@@ -51,7 +51,7 @@ async def start_tunnel(
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     st["active_terminals"] = container.terminal.active_count
-    st["hostname"] = container.system.get_system_info().get("hostname", "iriv-picontrol")
+    st["hostname"] = container.system.get_system_info().get("hostname", "iriv")
     return st
 
 
@@ -62,7 +62,7 @@ async def stop_tunnel(
 ) -> dict[str, Any]:
     st = await container.tunnel.stop(reason=f"Stopped by {user['username']}")
     st["active_terminals"] = container.terminal.active_count
-    st["hostname"] = container.system.get_system_info().get("hostname", "iriv-picontrol")
+    st["hostname"] = container.system.get_system_info().get("hostname", "iriv")
     return st
 
 
@@ -77,7 +77,7 @@ async def extend_tunnel(
     except RuntimeError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
     st["active_terminals"] = container.terminal.active_count
-    st["hostname"] = container.system.get_system_info().get("hostname", "iriv-picontrol")
+    st["hostname"] = container.system.get_system_info().get("hostname", "iriv")
     return st
 
 

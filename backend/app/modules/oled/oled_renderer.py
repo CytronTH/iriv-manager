@@ -320,9 +320,11 @@ class OledRenderer:
         ifaces: list[dict[str, Any]] = net_data.get("interfaces") or []
         by_name = {str(i.get("name")): i for i in ifaces}
         wifi_cfg = net_data.get("wifi") or {}
+        wifi_available = bool(net_data.get("wifi_available", True))
 
         rows: list[str] = []
-        for name in ("eth0", "eth1", "wlan0"):
+        target_names = ("eth0", "eth1", "wlan0") if wifi_available else ("eth0", "eth1")
+        for name in target_names:
             info = by_name.get(name)
             ip_val = (info.get("ipv4") if info else "") or "--"
             if name == "wlan0":
@@ -406,7 +408,7 @@ class OledRenderer:
 
     def render_custom_text(self, width: int, height: int, custom_cfg: dict[str, Any]) -> Image.Image:
         img, draw = self._new_canvas(width, height)
-        title = str(custom_cfg.get("title") or "IRIV PiControl")
+        title = str(custom_cfg.get("title") or "Cytron IRIV")
         raw_lines = custom_cfg.get("lines") or []
         y = self._draw_header(draw, width, height, title)
 
@@ -436,13 +438,22 @@ class OledRenderer:
         payload = ""
         subline = ""
 
+        wifi_available = bool(
+            context.get("wifi_available", (context.get("network") or {}).get("wifi_available", True))
+        )
+
         if source == "webui":
-            iface_sel = str(qr_cfg.get("webui_interface") or "wlan0")
+            iface_sel = str(qr_cfg.get("webui_interface") or "auto")
             iface_ips = context.get("webui_ips") or {}
             ip = ""
             iface_tag = iface_sel
-            if iface_sel == "auto":
-                for cand, tag in (("wlan0", "AP"), ("eth0", "eth0"), ("eth1", "eth1"), ("cellular", "4G")):
+            if iface_sel == "auto" or (iface_sel == "wlan0" and not wifi_available):
+                candidates = (
+                    (("wlan0", "AP"), ("eth0", "eth0"), ("eth1", "eth1"), ("cellular", "4G"))
+                    if wifi_available
+                    else (("eth0", "eth0"), ("eth1", "eth1"), ("cellular", "4G"))
+                )
+                for cand, tag in candidates:
                     if iface_ips.get(cand):
                         ip = str(iface_ips[cand])
                         iface_tag = tag
@@ -461,13 +472,18 @@ class OledRenderer:
                 label = label or f"Web ({iface_tag})"
                 subline = f"No IP on {iface_sel}"
         elif source == "wifi_ap":
-            wifi = context.get("wifi") or {}
-            ssid = str(wifi.get("ap_ssid") or "iriv")
-            pw = str(wifi.get("ap_password") or "")
-            sec = "WPA" if pw else "nopass"
-            payload = f"WIFI:T:{sec};S:{_escape_wifi_qr(ssid)};P:{_escape_wifi_qr(pw)};;"
-            label = label or "Wi-Fi AP"
-            subline = ssid
+            if not wifi_available:
+                payload = ""
+                label = label or "Wi-Fi AP"
+                subline = "No Wi-Fi Hardware"
+            else:
+                wifi = context.get("wifi") or {}
+                ssid = str(wifi.get("ap_ssid") or "iriv")
+                pw = str(wifi.get("ap_password") or "")
+                sec = "WPA" if pw else "nopass"
+                payload = f"WIFI:T:{sec};S:{_escape_wifi_qr(ssid)};P:{_escape_wifi_qr(pw)};;"
+                label = label or "Wi-Fi AP"
+                subline = ssid
         elif source == "remote":
             url = str((context.get("remote") or {}).get("public_url") or "")
             payload = url
@@ -484,6 +500,8 @@ class OledRenderer:
             draw.text((2, y + 8), _truncate(subline or "No QR payload ready", 21), fill=1, font=self._font_sm)
             if source == "remote":
                 draw.text((2, y + 20), "Start Remote Tunnel", fill=1, font=self._font_sm)
+            elif source == "wifi_ap" and not wifi_available:
+                draw.text((2, y + 20), "Use Ethernet Web UI", fill=1, font=self._font_sm)
             elif source == "webui":
                 draw.text((2, y + 20), "Check Interface IP", fill=1, font=self._font_sm)
             return img

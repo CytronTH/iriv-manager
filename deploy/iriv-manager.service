@@ -1,5 +1,5 @@
 [Unit]
-Description=IRIV Manager Web Service (Cytron IRIV PiControl)
+Description=IRIV Manager Web Service (Cytron IRIV Series - PiControl / EdgeAI)
 After=network-online.target NetworkManager.service
 Wants=network-online.target
 

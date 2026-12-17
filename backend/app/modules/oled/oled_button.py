@@ -30,21 +30,22 @@ def parse_gpiomon_edge(line: str) -> EdgeType | None:
 
 
 def _inspect_gpio_consumer(chip: str, pin: int) -> str:
-    """Return the kernel consumer name holding a GPIO line (if any) via gpioinfo."""
+    """Return the kernel consumer name holding a GPIO line (if any) via gpioinfo (libgpiod v2 or v1)."""
     gpioinfo = shutil.which("gpioinfo")
     if not gpioinfo:
         return ""
-    try:
-        proc = subprocess.run([gpioinfo, chip], capture_output=True, text=True, timeout=4)
-        if proc.returncode != 0:
-            return ""
-        line_re = re.compile(rf"^\s*line\s+{pin}:\s+(.+)$")
-        for ln in proc.stdout.splitlines():
-            m = line_re.match(ln)
-            if m:
-                return m.group(1).strip()
-    except Exception:
-        pass
+    line_re = re.compile(rf"^\s*line\s+{pin}:\s+(.+)$")
+    for cmd in ([gpioinfo, "-c", chip], [gpioinfo, chip]):
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True, timeout=4)
+            if proc.returncode != 0:
+                continue
+            for ln in proc.stdout.splitlines():
+                m = line_re.match(ln)
+                if m:
+                    return m.group(1).strip()
+        except Exception:
+            continue
     return ""
 
 
@@ -162,6 +163,11 @@ class OledButtonListener:
             [*prefix, gpiomon, "--unbuffered", "-c", chip, "-b", bias, "-p", "30ms", str(self.gpio_pin)],
             # libgpiod v2 fallback without --unbuffered
             [*prefix, gpiomon, "-c", chip, "-b", bias, "-p", "30ms", str(self.gpio_pin)],
+            # libgpiod v2 fallback without -p 30ms debounce (chips/kernels without debounce support)
+            [*prefix, gpiomon, "--unbuffered", "-c", chip, "-b", bias, str(self.gpio_pin)],
+            [*prefix, gpiomon, "-c", chip, "-b", bias, str(self.gpio_pin)],
+            # libgpiod v2 bare fallback
+            [*prefix, gpiomon, "-c", chip, str(self.gpio_pin)],
             # libgpiod v1 (Debian 11/12 Raspberry Pi OS standard: gpiod 1.6.x)
             [*prefix, gpiomon, "-B", bias, chip, str(self.gpio_pin)],
             # libgpiod v1 bare fallback (older kernels without bias support)

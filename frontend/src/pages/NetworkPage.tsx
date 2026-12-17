@@ -57,6 +57,7 @@ export const NetworkPage: React.FC<{
   }
 
   const activeWanDev = data.routes.find((r) => r.dst === "default")?.dev || "";
+  const wifiAvailable = data.wifi_available !== false;
 
   const tabs: {
     id: NetTabId;
@@ -70,7 +71,7 @@ export const NetworkPage: React.FC<{
       id: "wifi",
       label: t("netTabWifi"),
       icon: Wifi,
-      alertDot: Boolean(data.nodered_hotspot?.active_conflict),
+      alertDot: wifiAvailable && Boolean(data.nodered_hotspot?.active_conflict),
     },
     { id: "cellular", label: t("netTabCellular"), icon: Usb },
   ];
@@ -202,11 +203,17 @@ export const NetworkPage: React.FC<{
 
       {/* Active Tab Content */}
       {activeTab === "wan" && (
-        <WanRoutingTab data={data} onReload={loadNetwork} notify={notify} />
+        <WanRoutingTab
+          data={data}
+          wifiAvailable={wifiAvailable}
+          onReload={loadNetwork}
+          notify={notify}
+        />
       )}
       {activeTab === "ethernet" && (
         <EthernetRouterTab
           data={data}
+          wifiAvailable={wifiAvailable}
           onReload={loadNetwork}
           notify={notify}
           guardLockout={guardLockout}
@@ -215,6 +222,7 @@ export const NetworkPage: React.FC<{
       {activeTab === "wifi" && (
         <WifiApTab
           data={data}
+          wifiAvailable={wifiAvailable}
           onReload={loadNetwork}
           notify={notify}
           guardLockout={guardLockout}

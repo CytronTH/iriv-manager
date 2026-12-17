@@ -128,20 +128,27 @@ class NodeRedOledManager:
 
         # Pass 2: Collect all OLED config nodes, nodes referencing them via "display",
         # any node with oled/ssd1306/sh1106 type, exec nodes running OLED scripts,
-        # and rpi-gpio in nodes claiming the OLED User Button GPIO (e.g. BCM 4 / Physical Pin 7).
-        button_pin_strs: set[str] = set()
-        if button_gpio_pin is not None:
-            button_pin_strs.add(str(button_gpio_pin))
-            phys = BCM_TO_PHYSICAL_PIN.get(int(button_gpio_pin))
-            if phys is not None:
-                button_pin_strs.add(str(phys))
+        # and GPIO nodes claiming the OLED User Button (GPIO 4) or Buzzer (GPIO 19).
+        # IMPORTANT: Only match physical board pin numbers ("7" for GPIO4, "35" for GPIO19)
+        # on board-numbered `rpi-gpio` nodes — NEVER on BCM-numbered `rpi-gpiod` nodes,
+        # where pin "7" is BCM 7 (PiControl SPI0 CE1)!
+        def _is_board_pin_node(node_type: str) -> bool:
+            low = node_type.strip().lower()
+            return low.startswith("rpi-gpio") and "gpiod" not in low
 
-        buzzer_pin_strs: set[str] = set()
-        if buzzer_gpio_pin is not None:
-            buzzer_pin_strs.add(str(buzzer_gpio_pin))
-            b_phys = BCM_TO_PHYSICAL_PIN.get(int(buzzer_gpio_pin))
-            if b_phys is not None:
-                buzzer_pin_strs.add(str(b_phys))
+        def _matches_gpio_pin(node_type: str, node_obj: dict[str, Any], target_bcm: int | None) -> bool:
+            if target_bcm is None:
+                return False
+            bcm_str = str(target_bcm)
+            phys_pin = BCM_TO_PHYSICAL_PIN.get(int(target_bcm))
+            phys_str = str(phys_pin) if phys_pin is not None else ""
+            pin_val = str(node_obj.get("pin") or "").strip()
+            bcm_val = str(node_obj.get("bcm") or "").strip()
+            if bcm_val == bcm_str:
+                return True
+            if _is_board_pin_node(node_type):
+                return bool(phys_str and pin_val == phys_str)
+            return bool(pin_val == bcm_str)
 
         matched: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
@@ -166,15 +173,11 @@ class NodeRedOledManager:
                 cmd_str = " ".join(str(node.get(k) or "") for k in ("command", "cmd", "addpay")).strip()
                 if OLED_EXEC_CMD_RE.search(cmd_str):
                     reason = "oled_exec"
-            elif button_pin_strs and GPIO_IN_NODE_TYPE_RE.match(ntype.strip()):
-                pin_val = str(node.get("pin") or "").strip()
-                bcm_val = str(node.get("bcm") or "").strip()
-                if pin_val in button_pin_strs or bcm_val == str(button_gpio_pin):
+            elif button_gpio_pin is not None and GPIO_IN_NODE_TYPE_RE.match(ntype.strip()):
+                if _matches_gpio_pin(ntype, node, button_gpio_pin):
                     reason = "oled_button_gpio"
-            elif buzzer_pin_strs and GPIO_OUT_NODE_TYPE_RE.match(ntype.strip()):
-                pin_val = str(node.get("pin") or "").strip()
-                bcm_val = str(node.get("bcm") or "").strip()
-                if pin_val in buzzer_pin_strs or bcm_val == str(buzzer_gpio_pin):
+            elif buzzer_gpio_pin is not None and GPIO_OUT_NODE_TYPE_RE.match(ntype.strip()):
+                if _matches_gpio_pin(ntype, node, buzzer_gpio_pin):
                     reason = "oled_buzzer_gpio"
 
             if reason:

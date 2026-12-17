@@ -19,6 +19,9 @@ import {
   Sparkles,
   AlertTriangle,
   Layers,
+  Wifi,
+  WifiOff,
+  Info,
 } from "lucide-react";
 import { api, type SystemOverview, type UserInfo } from "../api/client";
 import type { PageId } from "../components/Layout";
@@ -95,6 +98,11 @@ export const OverviewPage: React.FC<{
   const remoteMod = modules.find((m) => m.id === "remote");
   const oledMod = modules.find((m) => m.id === "oled");
   const tempPct = system.temperature_c !== null ? Math.min(100, Math.round((system.temperature_c / 85) * 100)) : 0;
+  const caps = system.capabilities;
+  const showAiHatRow = Boolean(caps?.has_ai_hat_slot || system.ai_hat?.detected);
+  const nrSvc = overview.nodered_service;
+  const nrHasConflict = Boolean(nrSvc?.active && (nrSvc.oled_conflict || nrSvc.wifi_conflict));
+  const nrStockOnlyRunning = Boolean(nrSvc?.active && !nrHasConflict && !nrSvc.has_custom_flows);
 
   return (
     <div className="space-y-6">
@@ -141,7 +149,9 @@ export const OverviewPage: React.FC<{
         <dl className="grid grid-cols-2 lg:grid-cols-3 gap-4 pt-4 text-xs">
           <div>
             <dt className="text-slate-500">{t("boardInfoTitle")}</dt>
-            <dd className="font-semibold text-slate-900 mt-0.5">{system.board_model}</dd>
+            <dd className="font-semibold text-slate-900 mt-0.5">
+              {system.board_sku || system.board_model}
+            </dd>
           </div>
           <div>
             <dt className="text-slate-500">Hostname</dt>
@@ -163,37 +173,97 @@ export const OverviewPage: React.FC<{
               {system.kernel} ({system.architecture})
             </dd>
           </div>
-          <div>
-            <dt className="text-slate-500">{t("aiHatLabel")}</dt>
-            <dd className="mt-0.5">
-              {system.ai_hat?.detected ? (
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 font-semibold font-mono text-[11px]">
-                  <Sparkles className="w-3 h-3" />
-                  {system.ai_hat.model}
-                  {system.ai_hat.firmware ? ` • FW ${system.ai_hat.firmware}` : ""}
-                </span>
-              ) : (
-                <span className="text-slate-400">{t("aiHatNotDetected")}</span>
-              )}
-            </dd>
-          </div>
+          {showAiHatRow && (
+            <div>
+              <dt className="text-slate-500">{t("aiHatLabel")}</dt>
+              <dd className="mt-0.5">
+                {system.ai_hat?.detected ? (
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 font-semibold font-mono text-[11px]">
+                    <Sparkles className="w-3 h-3" />
+                    {system.ai_hat.model}
+                    {system.ai_hat.firmware ? ` • FW ${system.ai_hat.firmware}` : ""}
+                  </span>
+                ) : (
+                  <span className="text-slate-400">{t("aiHatNotDetected")}</span>
+                )}
+              </dd>
+            </div>
+          )}
         </dl>
 
-        {overview.nodered_service?.active && (
+        {caps && (
+          <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-1.5 text-[11px]">
+            <span className="text-slate-500 font-medium mr-1">{t("boardCapabilitiesLabel")}:</span>
+            {caps.has_rtc_pcf85063 && (
+              <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 font-medium">
+                PCF85063 RTC
+              </span>
+            )}
+            {caps.has_adc_ads1115 && (
+              <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 font-medium">
+                ADS1115 ADC
+              </span>
+            )}
+            {system.board_family === "edgeai" && (
+              <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-medium">
+                Dual GbE
+              </span>
+            )}
+            {caps.has_pwm_lighting && (
+              <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 font-medium">
+                PWM L0/L1
+              </span>
+            )}
+            <span className="px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200 font-medium">
+              {caps.has_rs232 ? "RS485 & RS232" : "RS485"}
+            </span>
+            {caps.has_wifi ? (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-medium">
+                <Wifi className="w-3 h-3" />
+                Wi-Fi
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-100 text-slate-500 border border-slate-200 font-medium">
+                <WifiOff className="w-3 h-3" />
+                No Wi-Fi
+              </span>
+            )}
+          </div>
+        )}
+
+        {nrHasConflict && nrSvc && (
           <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div className="flex items-center gap-2 text-amber-800">
               <Layers className="w-4 h-4 text-amber-600 shrink-0" />
               <span>
-                <strong>{t("noderedSvcBannerRunning")}</strong>
-                {overview.nodered_service.memory_mb != null
-                  ? ` (${overview.nodered_service.memory_mb} MB RAM)`
-                  : ""}
+                <strong>{t("noderedSvcBannerConflict")}</strong>
+                {nrSvc.memory_mb != null ? ` (${nrSvc.memory_mb} MB RAM)` : ""}
               </span>
             </div>
             <button
               type="button"
               onClick={() => onNavigate("settings")}
               className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-100 hover:bg-amber-200 text-amber-900 font-semibold cursor-pointer"
+            >
+              {t("noderedSvcManageLink")}
+              <ArrowRight className="w-3 h-3" />
+            </button>
+          </div>
+        )}
+
+        {nrStockOnlyRunning && nrSvc && (
+          <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 text-slate-600">
+              <Info className="w-4 h-4 text-sky-600 shrink-0" />
+              <span>
+                {t("noderedSvcBannerInfo")}
+                {nrSvc.memory_mb != null ? ` (${nrSvc.memory_mb} MB RAM)` : ""}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate("settings")}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-semibold cursor-pointer"
             >
               {t("noderedSvcManageLink")}
               <ArrowRight className="w-3 h-3" />
@@ -322,7 +392,9 @@ export const OverviewPage: React.FC<{
           <div className="w-full h-2 bg-slate-100 rounded-full overflow-hidden">
             <div className={`h-full ${gaugeColor(tempPct)}`} style={{ width: `${tempPct}%` }} />
           </div>
-          <p className="text-[11px] text-slate-500 mt-2">Thermal zone 0 (CM4 SoC)</p>
+          <p className="text-[11px] text-slate-500 mt-2">
+            Thermal zone 0 ({system.som_model && system.som_model !== "Unknown" ? `${system.som_model} SoC` : "SoC"})
+          </p>
         </div>
       </div>
 

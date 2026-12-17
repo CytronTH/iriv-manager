@@ -151,7 +151,7 @@ export const Layout: React.FC<LayoutProps> = ({
               <h1 className="font-bold text-sm tracking-tight text-white leading-tight">
                 {t("appName")}
               </h1>
-              <p className="text-[11px] text-slate-400">Cytron IRIV PiControl</p>
+              <p className="text-[11px] text-slate-400">Cytron IRIV Series</p>
             </div>
           </div>
           <div className="mt-3">

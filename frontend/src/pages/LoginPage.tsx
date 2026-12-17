@@ -45,7 +45,7 @@ export const LoginPage: React.FC<{ onLoggedIn: (user: UserInfo) => void }> = ({ 
           </div>
           <div>
             <h1 className="text-xl font-bold text-slate-900">{t("appName")}</h1>
-            <p className="text-xs text-slate-500">Cytron IRIV PiControl Platform</p>
+            <p className="text-xs text-slate-500">Cytron IRIV Series Platform</p>
           </div>
         </div>
 

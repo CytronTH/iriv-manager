@@ -127,3 +127,107 @@ def test_gpio_chip_autodetect_cm5(monkeypatch) -> None:
         ),
     )
     assert gpio_power.detect_gpio_chip("gpiochip0", pin=6) == "gpiochip15"
+
+
+def test_gpio_chip_cm5_gpiochip0_does_not_shadow_rp1(monkeypatch) -> None:
+    import subprocess
+    from pathlib import Path
+    from app.modules.cellular import gpio_power
+
+    monkeypatch.setattr(gpio_power.shutil, "which", lambda name: f"/usr/bin/{name}" if name == "gpiodetect" else None)
+
+    def fake_exists(self: Path) -> bool:
+        return str(self).replace("\\", "/") in ("/dev/gpiochip0", "/dev/gpiochip4")
+
+    monkeypatch.setattr(Path, "exists", fake_exists)
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *a, **kw: subprocess.CompletedProcess(
+            a[0],
+            0,
+            stdout=(
+                "gpiochip0 [gpio-brcmstb@107d508500] (32 lines)\n"
+                "gpiochip4 [pinctrl-rp1] (54 lines)\n"
+            ),
+            stderr="",
+        ),
+    )
+    assert gpio_power.detect_gpio_chip("gpiochip0", pin=6) == "gpiochip4"
+    assert gpio_power.detect_gpio_chip("auto", pin=6) == "gpiochip4"
+
+
+def test_gpio_power_libgpiod_v2_error_not_masked(monkeypatch) -> None:
+    import subprocess
+    import pytest
+    from app.modules.cellular import gpio_power
+
+    monkeypatch.setattr(gpio_power.shutil, "which", lambda name: "/usr/bin/gpioset" if name == "gpioset" else None)
+
+    def fake_run(cmd, **kw):
+        if "--version" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="gpioset (libgpiod) v2.1.3\n", stderr="")
+        if "-c" in cmd:
+            return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="gpioset: unable to request lines: Device or resource busy")
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="gpioset: invalid option -- 'x'")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    ctrl = gpio_power.GpioPowerController(chip="gpiochip0", pin=6, mock=False)
+    with pytest.raises(RuntimeError, match="Device or resource busy"):
+        ctrl._set_gpio_sync("gpiochip0", 0)
+
+
+def test_edgeai_eth1_cdc_ncm_non_modem_vid_guard(tmp_path, monkeypatch) -> None:
+    """Verify EdgeAI USB3 GbE NIC (eth1 with cdc_ncm / ASIX 0b95) is NOT hijacked as cellular, while Quectel 2c7c IS."""
+    import app.modules.cellular.network_manager as nm_mod
+
+    # 1. Verify _read_netdev_usb_vid walks up parent directories (up to 4 levels) for idVendor
+    fake_net = tmp_path / "sys_net_vid_walk"
+    (fake_net / "usb0" / "device").mkdir(parents=True)
+    (fake_net / "usb0" / "idVendor").write_text("2C7C\n", encoding="utf-8")
+    monkeypatch.setattr(nm_mod, "SYS_CLASS_NET", fake_net)
+    assert nm_mod._read_netdev_usb_vid("usb0") == "2c7c"
+    assert nm_mod._read_netdev_usb_vid("nonexistent0") == ""
+
+    # 2. Simulate EdgeAI CM5 sysfs with eth0 (macb) + eth1 (USB3 GbE ASIX cdc_ncm, VID 0b95)
+    sys_net = tmp_path / "sys_class_net"
+    (sys_net / "eth0" / "device").mkdir(parents=True)
+    (sys_net / "eth1" / "device").mkdir(parents=True)
+
+    monkeypatch.setattr(nm_mod, "SYS_CLASS_NET", sys_net)
+    driver_map = {"eth0": "macb", "eth1": "cdc_ncm"}
+    vid_map = {"eth0": "", "eth1": "0b95"}
+    monkeypatch.setattr(nm_mod.NetworkManagerAdapter, "_read_netdev_driver", staticmethod(lambda name: driver_map.get(name, "")))
+    monkeypatch.setattr(nm_mod, "_read_netdev_usb_vid", lambda name: vid_map.get(name, ""))
+
+    nm = nm_mod.NetworkManagerAdapter(mock=False)
+    assert nm.detect_cellular_device() is None
+    assert nm._classify_interface_role("eth1", cell_name="usb0", detected_cell_name="", eth_name="eth0") == "ethernet"
+    # Even if cellular_interface were misconfigured to eth1, non-modem VID eth1 MUST stay ethernet
+    assert nm._classify_interface_role("eth1", cell_name="eth1", detected_cell_name="", eth_name="eth0") == "ethernet"
+
+    # 3. Now add a real Quectel EC25 USB modem on usb0 (cdc_ether, idVendor=2c7c)
+    (sys_net / "usb0" / "device").mkdir(parents=True)
+    driver_map["usb0"] = "cdc_ether"
+    vid_map["usb0"] = "2c7c"
+
+    det = nm.detect_cellular_device()
+    assert det is not None
+    assert det["interface"] == "usb0"
+    assert det["mode"] == "ECM"
+    assert nm._classify_interface_role("usb0", cell_name="usb0", detected_cell_name="usb0", eth_name="eth0") == "cellular"
+    assert nm._classify_interface_role("eth1", cell_name="usb0", detected_cell_name="usb0", eth_name="eth0") == "ethernet"
+
+
+def test_network_backend_requires_running_networkmanager(monkeypatch) -> None:
+    import app.modules.cellular.network_manager as nm_mod
+
+    monkeypatch.setattr(nm_mod.shutil, "which", lambda name: "/usr/bin/nmcli" if name == "nmcli" else None)
+
+    # Bullseye with nmcli binary present but dhcpcd active -> NetworkManager not running -> 'ip'
+    monkeypatch.setattr(nm_mod, "_run_cmd", lambda cmd, timeout=10: (1, "not running", "Error: NetworkManager is not running"))
+    assert nm_mod.NetworkManagerAdapter._detect_backend(mock=False) == "ip"
+
+    # Bookworm/Trixie with NetworkManager running -> 'nmcli'
+    monkeypatch.setattr(nm_mod, "_run_cmd", lambda cmd, timeout=10: (0, "running", ""))
+    assert nm_mod.NetworkManagerAdapter._detect_backend(mock=False) == "nmcli"

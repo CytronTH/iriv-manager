@@ -80,6 +80,7 @@ class BoardNetworkService:
         ]
         self._dnsmasq_procs: dict[str, subprocess.Popen[bytes]] = {}
         # Mock runtime states
+        self._mock_wifi_available = True
         self._mock_nodered_taken_over = False
         self._mock_nodered_backup = ""
         self._mock_wifi_connected_ssid = ""
@@ -138,6 +139,20 @@ class BoardNetworkService:
             return self._resolve_cellular_iface()
         return entry_iface
 
+    def has_wifi_hardware(self, iface: str = "wlan0") -> bool:
+        """Return True if Wi-Fi radio hardware is present on this board."""
+        if self._mock:
+            return bool(self._mock_wifi_available)
+        if self.network.interface_exists(iface):
+            return True
+        ieee_dir = Path("/sys/class/ieee80211")
+        try:
+            if ieee_dir.is_dir() and any(p.name.startswith("phy") for p in ieee_dir.iterdir()):
+                return True
+        except Exception:
+            pass
+        return False
+
     def compute_wan_metrics(self, cfg: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
         """Return effective WAN routing plan keyed by real Linux interface name."""
         bcfg = cfg or self.get_config()
@@ -145,6 +160,7 @@ class BoardNetworkService:
         wifi_mode = bcfg.get("wifi", {}).get("mode", "ap")
         ifaces_cfg = bcfg.get("interfaces", {})
         cell_iface = self._resolve_cellular_iface()
+        wifi_avail = self.has_wifi_hardware(bcfg.get("wifi", {}).get("interface", "wlan0"))
 
         plan: dict[str, dict[str, Any]] = {}
         rank = 0
@@ -153,9 +169,13 @@ class BoardNetworkService:
             real_name = cell_iface if key == "cellular" else key
             is_router_or_ap = False
             reason = ""
-            if key == "wlan0" and wifi_mode != "client":
-                is_router_or_ap = True
-                reason = "wifi_ap" if wifi_mode == "ap" else "wifi_disabled"
+            if key == "wlan0":
+                if not wifi_avail:
+                    is_router_or_ap = True
+                    reason = "hardware_absent"
+                elif wifi_mode != "client":
+                    is_router_or_ap = True
+                    reason = "wifi_ap" if wifi_mode == "ap" else "wifi_disabled"
             elif key in ifaces_cfg and ifaces_cfg[key].get("mode") == "router":
                 is_router_or_ap = True
                 reason = "router_dhcp"
@@ -184,6 +204,7 @@ class BoardNetworkService:
         return {
             "board_config": bcfg,
             "wan_plan": plan,
+            "wifi_available": self.has_wifi_hardware(),
             "wifi_connected_ssid": self._mock_wifi_connected_ssid,
             "wifi_ip": self._mock_wifi_ip,
             "eth1_connected": self._mock_eth1_connected,
@@ -780,7 +801,7 @@ class BoardNetworkService:
 
             wifi = bcfg.get("wifi", {})
             w_if = wifi.get("interface", "wlan0")
-            if wifi.get("mode") == "ap" and (not interface or interface == w_if):
+            if wifi.get("mode") == "ap" and self.has_wifi_hardware(w_if) and (not interface or interface == w_if):
                 res_macs = {r["mac"].lower() for r in (wifi.get("ap_dhcp") or {}).get("reservations", [])}
                 base = copy.deepcopy(self._mock_leases.get(w_if, []))
                 for item in base:
@@ -792,11 +813,12 @@ class BoardNetworkService:
             result: dict[str, list[dict[str, Any]]] = {}
             targets: list[tuple[str, list[dict[str, Any]]]] = []
             for if_name, icfg in bcfg.get("interfaces", {}).items():
-                if icfg.get("mode") == "router" and icfg.get("dhcp"):
+                if icfg.get("mode") == "router" and icfg.get("dhcp") and self.network.interface_exists(if_name):
                     targets.append((if_name, icfg["dhcp"].get("reservations", [])))
             wifi = bcfg.get("wifi", {})
-            if wifi.get("mode") == "ap" and wifi.get("ap_dhcp"):
-                targets.append((wifi.get("interface", "wlan0"), wifi["ap_dhcp"].get("reservations", [])))
+            w_if = wifi.get("interface", "wlan0")
+            if wifi.get("mode") == "ap" and wifi.get("ap_dhcp") and self.has_wifi_hardware(w_if) and self.network.interface_exists(w_if):
+                targets.append((w_if, wifi["ap_dhcp"].get("reservations", [])))
 
             for if_name, reservations in targets:
                 if interface and if_name != interface:
@@ -816,10 +838,14 @@ class BoardNetworkService:
         routers: list[tuple[str, dict[str, Any]]] = []
         for if_name, icfg in bcfg.get("interfaces", {}).items():
             if icfg.get("mode") == "router" and icfg.get("dhcp"):
+                if not self._mock and not self.network.interface_exists(if_name):
+                    continue
                 routers.append((if_name, icfg["dhcp"]))
         wifi = bcfg.get("wifi", {})
+        w_if = wifi.get("interface", "wlan0")
         if wifi.get("mode") == "ap" and wifi.get("ap_dhcp"):
-            routers.append((wifi.get("interface", "wlan0"), wifi["ap_dhcp"]))
+            if self.has_wifi_hardware(w_if) and (self._mock or self.network.interface_exists(w_if)):
+                routers.append((w_if, wifi["ap_dhcp"]))
         return routers
 
     def build_nat_firewall_commands(
@@ -1204,6 +1230,8 @@ class BoardNetworkService:
 
     # ── Wi-Fi (wlan0) 3-Mode Manager (AP / Client / Disabled) ─────────────
     async def scan_wifi_networks(self, iface: str = "wlan0") -> list[dict[str, Any]]:
+        if not self.has_wifi_hardware(iface):
+            return []
         if self._mock:
             return [
                 {"ssid": "Factory-Office-5G", "signal": 88, "security": "WPA2", "in_use": self._mock_wifi_connected_ssid == "Factory-Office-5G", "freq": "5180 MHz"},
@@ -1253,10 +1281,18 @@ class BoardNetworkService:
     async def apply_wifi_config(self, wifi_data: dict[str, Any]) -> dict[str, Any]:
         bcfg = self.get_config()
         merged_wifi = _deep_merge_defaults(bcfg.get("wifi", DEFAULT_BOARD_NETWORK_CONFIG["wifi"]), wifi_data)
+        w_if = merged_wifi.get("interface", "wlan0")
+
+        if not self.has_wifi_hardware(w_if):
+            return {
+                "ok": False,
+                "message": "No Wi-Fi hardware detected on this board",
+                "wifi": bcfg.get("wifi", DEFAULT_BOARD_NETWORK_CONFIG["wifi"]),
+            }
+
         bcfg["wifi"] = merged_wifi
 
         # Auto-sync wlan0 WAN priority flag based on mode
-        w_if = merged_wifi.get("interface", "wlan0")
         for item in bcfg.get("wan_priority", []):
             if item["interface"] == w_if:
                 item["enabled"] = merged_wifi["mode"] == "client"
@@ -1298,6 +1334,9 @@ class BoardNetworkService:
         iface = wcfg.get("interface", "wlan0")
         mode = wcfg.get("mode", "ap")
         ap_conn = "iriv-wifi-ap"
+
+        if not self.has_wifi_hardware(iface):
+            return {"ok": False, "message": "No Wi-Fi hardware detected on this board", "wifi": wcfg}
 
         if not shutil.which("nmcli"):
             return {"ok": False, "message": "nmcli (NetworkManager) is required to configure Wi-Fi"}

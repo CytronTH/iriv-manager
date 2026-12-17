@@ -324,9 +324,11 @@ export const AlarmsBuzzerTab: React.FC<AlarmsBuzzerTabProps> = ({
                   type="text"
                   disabled={!isAdmin}
                   value={buzzerConfig.gpio_chip}
+                  placeholder="auto"
                   onChange={(e) => onChangeBuzzerConfig({ ...buzzerConfig, gpio_chip: e.target.value })}
                   className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono"
                 />
+                <p className="text-[10px] text-slate-400 mt-0.5">{t("gpioChipHint")}</p>
               </div>
               <div>
                 <label className="block text-[11px] text-slate-600 mb-1">{t("oledBuzzerPin")}</label>

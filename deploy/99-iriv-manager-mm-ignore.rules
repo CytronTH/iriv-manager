@@ -1,5 +1,0 @@
-# Prevent ModemManager from claiming AT command serial ports on IRIV PiControl cellular modems
-# Quectel (EC25 / EG25-G / EC200U)
-ACTION=="add|change|move|bind", SUBSYSTEM=="usb", ENV{ID_VENDOR_ID}=="2c7c", ENV{ID_MM_DEVICE_IGNORE}="1"
-# SIMCom (SIM7600)
-ACTION=="add|change|move|bind", SUBSYSTEM=="usb", ENV{ID_VENDOR_ID}=="1e0e", ENV{ID_MM_DEVICE_IGNORE}="1"

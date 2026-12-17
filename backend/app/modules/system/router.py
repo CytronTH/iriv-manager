@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from fastapi import APIRouter, Depends
@@ -24,6 +25,12 @@ async def get_system_overview(
     remote_status = container.tunnel.get_status(include_passcode=False)
     oled_status = await container.oled.get_status(include_api_key=False)
     nodered_status = await container.nodered.get_status()
+    wifi_nr = container.board_network.inspect_nodered_hotspot()
+    nodered_enriched = {
+        **nodered_status,
+        "oled_conflict": bool(oled_status.get("nodered", {}).get("active_conflict", False)),
+        "wifi_conflict": bool(wifi_nr.get("active_conflict", False)),
+    }
 
     modules = [
         {
@@ -85,7 +92,7 @@ async def get_system_overview(
         "version": container.updater.get_current_info()["version"] or APP_VERSION,
         "mode": container.config.mode,
         "system": sys_info,
-        "nodered_service": nodered_status,
+        "nodered_service": nodered_enriched,
         "modules": modules,
         "interfaces": cell_status["interfaces"],
         "recent_logs": container.db.list_logs(limit=6),
@@ -158,6 +165,16 @@ async def enable_nodered_service(
     container: AppContainer = Depends(get_container),
 ) -> GenericActionResponse:
     actor = str(user.get("username", "admin"))
+    oled_nr = await container.oled.get_nodered_status()
+    auto_takeover = bool(oled_nr.get("auto_takeover", True))
+    released_to_nodered = bool(oled_nr.get("released_to_nodered", False))
+    has_enabled_oled_nodes = any(
+        not m.get("disabled", False) for m in (oled_nr.get("matched_nodes") or [])
+    )
+    if auto_takeover and not released_to_nodered and (
+        has_enabled_oled_nodes or not oled_nr.get("taken_over", False)
+    ):
+        await asyncio.to_thread(container.oled.nodered.takeover_sync, True)
     res = await container.nodered.enable(actor=actor)
     return GenericActionResponse(ok=res["ok"], message=res["message"], data={"status": res["status"]})
 

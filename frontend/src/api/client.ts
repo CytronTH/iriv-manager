@@ -192,6 +192,7 @@ export interface NetworkStateResponse {
   backend: string;
   config: NetworkConfig;
   usb_mode: string;
+  wifi_available?: boolean;
   interfaces: NetworkInterface[];
   routes: RouteEntry[];
   board_network: BoardNetworkConfig;
@@ -308,6 +309,17 @@ export interface DetectedPort {
   pid: string | null;
   interface: string;
   is_known_modem: number;
+  port_kind?: "cellular_modem" | "onboard_serial" | "usb_serial";
+}
+
+export interface BoardCapabilities {
+  has_wifi: boolean;
+  has_ai_hat_slot: boolean;
+  has_rtc_pcf85063: boolean;
+  has_adc_ads1115: boolean;
+  has_rs232: boolean;
+  has_pwm_lighting: boolean;
+  has_minipcie_reset_gpio5: boolean;
 }
 
 export interface AiHatInfo {
@@ -330,6 +342,9 @@ export interface NodeRedServiceStatus {
   port: number;
   flows_path: string;
   can_manage: boolean;
+  has_custom_flows?: boolean;
+  custom_tabs?: string[];
+  custom_node_count?: number;
   oled_conflict?: boolean;
   wifi_conflict?: boolean;
 }
@@ -337,6 +352,10 @@ export interface NodeRedServiceStatus {
 export interface SystemInfo {
   hostname: string;
   board_model: string;
+  board_family?: "picontrol" | "edgeai" | "unknown";
+  som_model?: "CM4" | "CM5" | "Unknown";
+  board_sku?: string;
+  capabilities?: BoardCapabilities;
   serial_number?: string;
   ai_hat?: AiHatInfo;
   os_name: string;
@@ -1191,12 +1210,19 @@ export interface OledOverrideState {
 export interface OledI2cBusScan {
   bus: number;
   device_path: string;
-  devices: { address: string; decimal: number; label: string; is_oled: boolean }[];
+  devices: {
+    address: string;
+    decimal: number;
+    label: string;
+    is_oled: boolean;
+    in_use_by_kernel?: boolean;
+  }[];
   error: string;
 }
 
 export interface OledStatus {
   mode: "hardware" | "mock";
+  wifi_available?: boolean;
   state: "ACTIVE" | "DIMMED" | "SLEEPING" | "OFF" | "RELEASED";
   current_page: string;
   driver_ready: boolean;

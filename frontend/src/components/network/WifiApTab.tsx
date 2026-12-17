@@ -24,6 +24,7 @@ import { DhcpRouterEditor } from "./DhcpRouterEditor";
 
 interface WifiApTabProps {
   data: NetworkStateResponse;
+  wifiAvailable?: boolean;
   onReload: () => Promise<void>;
   notify: (type: "success" | "error" | "warn", msg: string) => void;
   guardLockout: (targetIface: string, action: () => Promise<void>) => void;
@@ -43,11 +44,13 @@ const DEFAULT_AP_DHCP: DhcpServerConfig = {
 
 export const WifiApTab: React.FC<WifiApTabProps> = ({
   data,
+  wifiAvailable = true,
   onReload,
   notify,
   guardLockout,
 }) => {
   const { t } = useI18n();
+  const hasWifi = wifiAvailable !== false;
   const [wifi, setWifi] = useState<WifiConfig>(data.board_network.wifi);
   const [showApPass, setShowApPass] = useState(false);
   const [showClientPass, setShowClientPass] = useState(false);
@@ -96,6 +99,7 @@ export const WifiApTab: React.FC<WifiApTabProps> = ({
   };
 
   const handleScan = async () => {
+    if (!hasWifi) return;
     setScanning(true);
     try {
       const res = await api.scanWifi(wifi.interface || "wlan0");
@@ -108,6 +112,7 @@ export const WifiApTab: React.FC<WifiApTabProps> = ({
   };
 
   const doSave = async () => {
+    if (!hasWifi) return;
     setSaving(true);
     try {
       const payload: WifiConfig = {
@@ -126,13 +131,27 @@ export const WifiApTab: React.FC<WifiApTabProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (!hasWifi) return;
     guardLockout(wifi.interface || "wlan0", doSave);
   };
 
   return (
     <div className="space-y-6">
+      {/* Non-WiFi Hardware Info Banner */}
+      {!hasWifi && (
+        <div className="bg-slate-50 border border-slate-300 rounded-2xl p-5 flex items-start gap-3">
+          <div className="w-10 h-10 rounded-xl bg-slate-200/80 text-slate-600 flex items-center justify-center shrink-0">
+            <WifiOff className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="font-bold text-sm text-slate-900">{t("wifiNoHwTitle")}</h3>
+            <p className="text-xs text-slate-600 mt-1 leading-relaxed">{t("wifiNoHwDesc")}</p>
+          </div>
+        </div>
+      )}
+
       {/* Node-RED Hotspot Conflict / Takeover Banner */}
-      {nr.detected && nr.active_conflict && (
+      {hasWifi && nr.detected && nr.active_conflict && (
         <div className="bg-amber-50 border border-amber-300 rounded-2xl p-5 space-y-3">
           <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
             <div className="flex items-start gap-3">
@@ -244,6 +263,7 @@ export const WifiApTab: React.FC<WifiApTabProps> = ({
               <button
                 key={m.id}
                 type="button"
+                disabled={!hasWifi}
                 onClick={() =>
                   setWifi({
                     ...wifi,
@@ -251,7 +271,7 @@ export const WifiApTab: React.FC<WifiApTabProps> = ({
                     ap_dhcp: wifi.ap_dhcp || DEFAULT_AP_DHCP,
                   })
                 }
-                className={`text-left p-4 rounded-xl border transition cursor-pointer ${
+                className={`text-left p-4 rounded-xl border transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer ${
                   selected
                     ? "border-sky-600 bg-sky-50/70 ring-1 ring-sky-600"
                     : "border-slate-200 bg-white hover:bg-slate-50"
@@ -268,7 +288,7 @@ export const WifiApTab: React.FC<WifiApTabProps> = ({
         </div>
 
         {/* Access Point Settings */}
-        {wifi.mode === "ap" && (
+        {hasWifi && wifi.mode === "ap" && (
           <div className="space-y-5 pt-2">
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 bg-slate-50/80 rounded-xl border border-slate-200 p-4">
               <div>
@@ -357,13 +377,13 @@ export const WifiApTab: React.FC<WifiApTabProps> = ({
         )}
 
         {/* Wi-Fi Client (STA) Settings */}
-        {wifi.mode === "client" && (
+        {hasWifi && wifi.mode === "client" && (
           <div className="space-y-4 bg-slate-50/80 rounded-xl border border-slate-200 p-4">
             <div className="flex items-center justify-between gap-2">
               <h4 className="text-xs font-bold text-slate-800">{t("wifiModeClient")}</h4>
               <button
                 type="button"
-                disabled={scanning}
+                disabled={!hasWifi || scanning}
                 onClick={handleScan}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold disabled:opacity-50 cursor-pointer"
               >
@@ -448,8 +468,8 @@ export const WifiApTab: React.FC<WifiApTabProps> = ({
         <div className="pt-2 flex items-center justify-end">
           <button
             type="submit"
-            disabled={saving}
-            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold disabled:opacity-50 cursor-pointer"
+            disabled={!hasWifi || saving}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
           >
             <Save className="w-4 h-4" />
             {saving ? t("saving") : t("wifiSaveBtn")}
