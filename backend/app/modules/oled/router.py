@@ -16,6 +16,11 @@ from app.api.deps import (
 )
 from app.core.security import COOKIE_NAME
 from app.models.schemas import (
+    AlarmAckRequest,
+    AlarmRuleCreate,
+    AlarmRuleUpdate,
+    AlarmTriggerRequest,
+    BuzzerBeepRequest,
     GenericActionResponse,
     OledConfigUpdate,
     OledControlRequest,
@@ -197,6 +202,7 @@ async def push_oled_message(
         ttl_seconds=body.ttl_seconds,
         priority=body.priority,
         wake_screen=body.wake_screen,
+        buzzer_pattern=body.buzzer_pattern,
         source=source,
     )
     return GenericActionResponse(ok=bool(res.get("ok")), message=str(res.get("message", "")), data=res)
@@ -219,3 +225,143 @@ async def regenerate_oled_api_key(
 ) -> GenericActionResponse:
     new_key = container.oled.regenerate_api_key()
     return GenericActionResponse(ok=True, message="Regenerated OLED Push API key", data={"api_key": new_key})
+
+
+# ── Buzzer Endpoints ──────────────────────────────────────────────────────────
+@router.post("/buzzer/beep", response_model=GenericActionResponse)
+async def buzzer_beep(
+    body: BuzzerBeepRequest,
+    request: Request,
+    container: AppContainer = Depends(get_container),
+) -> GenericActionResponse:
+    _authorize_push_request(request, container)
+    if body.pattern:
+        res = await container.oled.buzzer.play_pattern(body.pattern)
+    else:
+        res = await container.oled.buzzer.play_custom(
+            duration_ms=body.duration_ms or 120,
+            repeat=body.repeat,
+            gap_ms=body.gap_ms,
+        )
+    return GenericActionResponse(
+        ok=bool(res.get("ok")),
+        message=str(res.get("message", "")),
+        data={"buzzer": container.oled.buzzer.get_status()},
+    )
+
+
+@router.post("/buzzer/silence", response_model=GenericActionResponse)
+async def buzzer_silence(
+    request: Request,
+    container: AppContainer = Depends(get_container),
+) -> GenericActionResponse:
+    _authorize_push_request(request, container)
+    await container.oled.buzzer.silence()
+    return GenericActionResponse(
+        ok=True,
+        message="Buzzer silenced",
+        data={"buzzer": container.oled.buzzer.get_status()},
+    )
+
+
+# ── Alarm Rules & External Alarm Trigger Endpoints ────────────────────────────
+@router.get("/alarms")
+async def get_alarms_overview(
+    _: dict[str, Any] = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    metrics = await container.oled.collect_alarm_metrics()
+    snap = container.oled.alarms.get_snapshot()
+    snap["metrics_snapshot"] = metrics
+    return snap
+
+
+@router.post("/alarms/trigger", response_model=GenericActionResponse)
+async def trigger_external_alarm(
+    body: AlarmTriggerRequest,
+    request: Request,
+    container: AppContainer = Depends(get_container),
+) -> GenericActionResponse:
+    source = _authorize_push_request(request, container)
+    alarm = await container.oled.alarms.trigger_external_alarm(
+        title=body.title,
+        message=body.message,
+        lines=body.lines,
+        severity=body.severity,
+        buzzer_pattern=body.buzzer_pattern,
+        buzzer_repeat_interval=body.buzzer_repeat_interval,
+        ttl_seconds=body.ttl_seconds,
+        show_on_oled=body.show_on_oled,
+        source=source,
+    )
+    return GenericActionResponse(
+        ok=True,
+        message=f"Triggered {alarm['severity']} alarm '{alarm['title']}'",
+        data={"alarm": alarm},
+    )
+
+
+@router.post("/alarms/ack", response_model=GenericActionResponse)
+async def acknowledge_alarms(
+    request: Request,
+    body: AlarmAckRequest | None = None,
+    container: AppContainer = Depends(get_container),
+) -> GenericActionResponse:
+    source = _authorize_push_request(request, container)
+    alarm_id = body.alarm_id if body else None
+    res = await container.oled.alarms.acknowledge(alarm_id=alarm_id, by=source)
+    return GenericActionResponse(ok=True, message=res["message"], data=res)
+
+
+@router.post("/alarms/rules", response_model=GenericActionResponse)
+async def create_alarm_rule(
+    body: AlarmRuleCreate,
+    _: dict[str, Any] = Depends(require_admin_user),
+    container: AppContainer = Depends(get_container),
+) -> GenericActionResponse:
+    rule = container.db.create_alarm_rule(body.model_dump())
+    container.db.add_log("INFO", "ALARM", f"Created alarm rule '{rule['name']}'", {"rule_id": rule["id"]})
+    return GenericActionResponse(ok=True, message="Alarm rule created", data={"rule": rule})
+
+
+@router.put("/alarms/rules/{rule_id}", response_model=GenericActionResponse)
+async def update_alarm_rule(
+    rule_id: int,
+    body: AlarmRuleUpdate,
+    _: dict[str, Any] = Depends(require_admin_user),
+    container: AppContainer = Depends(get_container),
+) -> GenericActionResponse:
+    updated = container.db.update_alarm_rule(rule_id, body.model_dump(exclude_none=True))
+    if updated is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alarm rule not found")
+    return GenericActionResponse(ok=True, message="Alarm rule updated", data={"rule": updated})
+
+
+@router.delete("/alarms/rules/{rule_id}", response_model=GenericActionResponse)
+async def delete_alarm_rule(
+    rule_id: int,
+    _: dict[str, Any] = Depends(require_admin_user),
+    container: AppContainer = Depends(get_container),
+) -> GenericActionResponse:
+    deleted = container.db.delete_alarm_rule(rule_id)
+    if not deleted:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alarm rule not found")
+    # Clear any active alarm originating from this deleted rule
+    await container.oled.alarms.acknowledge(alarm_id=f"rule:{rule_id}", by="rule_deleted")
+    return GenericActionResponse(ok=True, message="Alarm rule deleted")
+
+
+@router.post("/alarms/rules/{rule_id}/test", response_model=GenericActionResponse)
+async def test_alarm_rule(
+    rule_id: int,
+    _: dict[str, Any] = Depends(require_admin_user),
+    container: AppContainer = Depends(get_container),
+) -> GenericActionResponse:
+    alarm = await container.oled.alarms.test_rule(rule_id)
+    if alarm is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Alarm rule not found")
+    return GenericActionResponse(
+        ok=True,
+        message=f"Test-triggered alarm rule '{alarm['title']}'",
+        data={"alarm": alarm},
+    )

@@ -18,6 +18,7 @@ from app.database import DEFAULT_OLED_CONFIG, Database
 OLED_NODE_TYPE_RE = re.compile(r"(oled|ssd1306|sh1106)", re.IGNORECASE)
 OLED_EXEC_CMD_RE = re.compile(r"(oled|ssd1306|sh1106|luma\.oled)", re.IGNORECASE)
 GPIO_IN_NODE_TYPE_RE = re.compile(r"^rpi-gpio(d)?\s+in$|^rpi-gpio-in$|^gpiod?-in$", re.IGNORECASE)
+GPIO_OUT_NODE_TYPE_RE = re.compile(r"^rpi-gpio(d)?\s+out$|^rpi-gpio-out$|^gpiod?-out$", re.IGNORECASE)
 
 # Standard Raspberry Pi 40-pin header: BCM GPIO -> Physical Board Pin (used by node-red-node-pi-gpio)
 BCM_TO_PHYSICAL_PIN: dict[int, int] = {
@@ -85,6 +86,7 @@ class NodeRedOledManager:
     def _extract_oled_nodes(
         nodes: list[Any],
         button_gpio_pin: int | None = 4,
+        buzzer_gpio_pin: int | None = 19,
     ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         tab_names = {
             str(n.get("id")): str(n.get("label") or n.get("name") or "")
@@ -132,6 +134,13 @@ class NodeRedOledManager:
             if phys is not None:
                 button_pin_strs.add(str(phys))
 
+        buzzer_pin_strs: set[str] = set()
+        if buzzer_gpio_pin is not None:
+            buzzer_pin_strs.add(str(buzzer_gpio_pin))
+            b_phys = BCM_TO_PHYSICAL_PIN.get(int(buzzer_gpio_pin))
+            if b_phys is not None:
+                buzzer_pin_strs.add(str(b_phys))
+
         matched: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
         for node in nodes:
@@ -160,6 +169,11 @@ class NodeRedOledManager:
                 bcm_val = str(node.get("bcm") or "").strip()
                 if pin_val in button_pin_strs or bcm_val == str(button_gpio_pin):
                     reason = "oled_button_gpio"
+            elif buzzer_pin_strs and GPIO_OUT_NODE_TYPE_RE.match(ntype.strip()):
+                pin_val = str(node.get("pin") or "").strip()
+                bcm_val = str(node.get("bcm") or "").strip()
+                if pin_val in buzzer_pin_strs or bcm_val == str(buzzer_gpio_pin):
+                    reason = "oled_buzzer_gpio"
 
             if reason:
                 seen_ids.add(nid)
@@ -230,6 +244,8 @@ class NodeRedOledManager:
 
         button_cfg = cfg.get("button") or DEFAULT_OLED_CONFIG["button"]
         btn_pin = int(button_cfg.get("gpio_pin", 4)) if button_cfg.get("enabled", True) else None
+        buzzer_cfg = cfg.get("buzzer") or DEFAULT_OLED_CONFIG["buzzer"]
+        buz_pin = int(buzzer_cfg.get("gpio_pin", 19)) if buzzer_cfg.get("enabled", True) else None
 
         for fpath in flow_files:
             try:
@@ -239,7 +255,7 @@ class NodeRedOledManager:
             except Exception:
                 continue
 
-            matched, hw_hint = self._extract_oled_nodes(nodes, button_gpio_pin=btn_pin)
+            matched, hw_hint = self._extract_oled_nodes(nodes, button_gpio_pin=btn_pin, buzzer_gpio_pin=buz_pin)
             if matched:
                 active_conflict = any(not m["disabled"] for m in matched)
                 return {

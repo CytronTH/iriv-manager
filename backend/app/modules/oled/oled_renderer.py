@@ -518,14 +518,14 @@ class OledRenderer:
         width: int,
         height: int,
         override: dict[str, Any],
-        remaining_seconds: int,
+        remaining_seconds: int | None,
     ) -> Image.Image:
         img, draw = self._new_canvas(width, height)
         priority = str(override.get("priority") or "normal")
         title = str(override.get("title") or ("ALERT" if priority == "alert" else "MESSAGE"))
         is_alert = priority == "alert"
         prefix = "! " if is_alert and not title.startswith("!") else ""
-        ttl_txt = f"{max(0, remaining_seconds)}s"
+        ttl_txt = "ACK" if remaining_seconds is None else f"{max(0, remaining_seconds)}s"
         y = self._draw_header(draw, width, height, f"{prefix}{title}", ttl_txt, inverted=is_alert)
 
         if is_alert:

@@ -25,9 +25,12 @@ import {
   Sliders,
   Webhook,
   RotateCcw,
+  BellRing,
+  VolumeX,
 } from "lucide-react";
 import {
   api,
+  type BuzzerPatternName,
   type OledConfig,
   type OledHardwareConfig,
   type OledI2cBusScan,
@@ -36,9 +39,10 @@ import {
   type UserInfo,
 } from "../api/client";
 import { OledPreviewCanvas } from "../components/OledPreviewCanvas";
+import { AlarmsBuzzerTab } from "../components/oled/AlarmsBuzzerTab";
 import { useI18n } from "../i18n";
 
-type OledTab = "display" | "logo" | "hardware" | "push_api";
+type OledTab = "display" | "alarms" | "logo" | "hardware" | "push_api";
 
 export const OledPage: React.FC<{
   user: UserInfo;
@@ -61,6 +65,7 @@ export const OledPage: React.FC<{
   const [pushTitle, setPushTitle] = useState("PLANT ALERT");
   const [pushMessage, setPushMessage] = useState("Line A Ready\nTemp: 42.5 C");
   const [pushPriority, setPushPriority] = useState<"normal" | "alert">("normal");
+  const [pushBuzzer, setPushBuzzer] = useState<BuzzerPatternName>("none");
   const [pushTtl, setPushTtl] = useState(15);
 
   // Logo upload draft
@@ -175,6 +180,7 @@ export const OledPage: React.FC<{
         custom_text: draftConfig.custom_text,
         qr_code: draftConfig.qr_code,
         button: draftConfig.button,
+        buzzer: draftConfig.buzzer,
         push_api: pushApiPatch,
         auto_takeover: draftConfig.nodered_takeover.auto_takeover,
       });
@@ -225,6 +231,7 @@ export const OledPage: React.FC<{
         priority: pushPriority,
         ttl_seconds: pushTtl,
         wake_screen: true,
+        buzzer_pattern: pushBuzzer,
       });
       notify(res.ok ? "success" : "warn", res.message);
       await loadStatus(false);
@@ -244,6 +251,20 @@ export const OledPage: React.FC<{
       await loadStatus(false);
     } catch (e) {
       notify("error", e instanceof Error ? e.message : "Failed to clear override");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAckAllAlarms = async () => {
+    if (!isAdmin) return;
+    setBusy(true);
+    try {
+      const res = await api.ackOledAlarms(null);
+      notify("success", res.message);
+      await loadStatus(false);
+    } catch (e) {
+      notify("error", e instanceof Error ? e.message : "Failed to acknowledge alarms");
     } finally {
       setBusy(false);
     }
@@ -387,7 +408,9 @@ export const OledPage: React.FC<{
   const badge = stateBadge(status.state);
   const apiKey = status.config.push_api.api_key || "<YOUR_API_KEY>";
   const originUrl = typeof window !== "undefined" ? window.location.origin : "http://127.0.0.1:8080";
-  const curlExample = `curl -X POST ${originUrl}/api/oled/push \\\n  -H "Content-Type: application/json" \\\n  -H "X-API-Key: ${apiKey}" \\\n  -d '{"title":"PLC ALARM","message":"Tank Level High\\nValue: 92%","priority":"alert","ttl_seconds":20}'`;
+  const curlExample = `curl -X POST ${originUrl}/api/oled/push \\\n  -H "Content-Type: application/json" \\\n  -H "X-API-Key: ${apiKey}" \\\n  -d '{"title":"PLC ALERT","message":"Tank Level High\\nValue: 92%","priority":"alert","buzzer_pattern":"alarm","ttl_seconds":20}'`;
+
+  const alarmCurlExample = `# Trigger latched Alarm (OLED + repeating Buzzer until GPIO 4 Button or /alarms/ack)\ncurl -X POST ${originUrl}/api/oled/alarms/trigger \\\n  -H "Content-Type: application/json" \\\n  -H "X-API-Key: ${apiKey}" \\\n  -d '{"title":"PUMP FAULT","message":"Overload Trip\\nPress BTN to Ack","severity":"critical","buzzer_pattern":"alarm","buzzer_repeat_interval":10,"ttl_seconds":0}'\n\n# Beep buzzer only\ncurl -X POST ${originUrl}/api/oled/buzzer/beep \\\n  -H "Content-Type: application/json" \\\n  -H "X-API-Key: ${apiKey}" \\\n  -d '{"pattern":"double"}'`;
 
   const nodeRedFlowExample = JSON.stringify(
     [
@@ -399,8 +422,10 @@ export const OledPage: React.FC<{
         payload: JSON.stringify({
           title: "PLC ALARM",
           message: "Pump 1 Overload\nCheck Panel A",
-          priority: "alert",
-          ttl_seconds: 15,
+          severity: "critical",
+          buzzer_pattern: "alarm",
+          buzzer_repeat_interval: 10,
+          ttl_seconds: 0,
         }),
         payloadType: "json",
         wires: [["iriv-oled-fn"]],
@@ -416,10 +441,10 @@ export const OledPage: React.FC<{
       {
         id: "iriv-oled-http",
         type: "http request",
-        name: "Push to IRIV OLED",
+        name: "Trigger IRIV Alarm (OLED+Buzzer)",
         method: "POST",
         ret: "obj",
-        url: "http://127.0.0.1:8080/api/oled/push",
+        url: "http://127.0.0.1:8080/api/oled/alarms/trigger",
         wires: [[]],
       },
     ],
@@ -450,6 +475,40 @@ export const OledPage: React.FC<{
         <div className="px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs flex items-center gap-2">
           <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />
           <span>{t("oledAdminOnlyHint")}</span>
+        </div>
+      )}
+
+      {/* Active Alarms Banner */}
+      {status.active_alarms && status.active_alarms.length > 0 && (
+        <div className="bg-rose-50 border-2 border-rose-400 rounded-2xl p-4 flex flex-col md:flex-row md:items-center md:justify-between gap-4 shadow-xs">
+          <div className="flex items-start gap-3">
+            <BellRing className="w-5 h-5 text-rose-600 shrink-0 mt-0.5 animate-bounce" />
+            <div className="space-y-1">
+              <h3 className="font-bold text-sm text-rose-950">
+                {t("oledAlarmBannerTitle")} ({status.active_alarms.length})
+              </h3>
+              <div className="space-y-0.5 text-xs text-rose-900 font-mono">
+                {status.active_alarms.map((a) => (
+                  <div key={a.id}>
+                    <strong>[{a.severity.toUpperCase()}] {a.title}:</strong> {a.lines.join(" · ")}{" "}
+                    <span className="text-rose-600">
+                      ({a.remaining_seconds === null ? "LATCHED" : `${a.remaining_seconds}s`})
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+          {isAdmin && (
+            <button
+              onClick={handleAckAllAlarms}
+              disabled={busy}
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-bold shrink-0 cursor-pointer"
+            >
+              <VolumeX className="w-4 h-4" />
+              {t("oledAlarmAckAllBtn")}
+            </button>
+          )}
         </div>
       )}
 
@@ -693,6 +752,7 @@ export const OledPage: React.FC<{
         {(
           [
             { id: "display", label: t("oledTabDisplay"), icon: Sliders },
+            { id: "alarms", label: t("oledTabAlarms"), icon: BellRing },
             { id: "logo", label: t("oledTabLogo"), icon: ImageIcon },
             { id: "hardware", label: t("oledTabHardware"), icon: Cpu },
             { id: "push_api", label: t("oledTabPushApi"), icon: Webhook },
@@ -712,6 +772,11 @@ export const OledPage: React.FC<{
             >
               <Icon className="w-3.5 h-3.5" />
               {tab.label}
+              {tab.id === "alarms" && status.active_alarms && status.active_alarms.length > 0 && (
+                <span className="px-1.5 py-0.2 rounded-full bg-rose-500 text-white text-[10px] font-bold">
+                  {status.active_alarms.length}
+                </span>
+              )}
             </button>
           );
         })}
@@ -939,17 +1004,33 @@ export const OledPage: React.FC<{
                   className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-3 gap-2.5">
                 <div>
                   <label className="block font-medium text-slate-700 mb-1">{t("oledPushPriority")}</label>
                   <select
                     disabled={!isAdmin}
                     value={pushPriority}
                     onChange={(e) => setPushPriority(e.target.value as "normal" | "alert")}
-                    className="w-full px-2.5 py-2 rounded-xl border border-slate-300 bg-white"
+                    className="w-full px-2 py-2 rounded-xl border border-slate-300 bg-white"
                   >
                     <option value="normal">{t("oledPushPriorityNormal")}</option>
                     <option value="alert">{t("oledPushPriorityAlert")}</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="block font-medium text-slate-700 mb-1">{t("oledBuzzerPatternLabel")}</label>
+                  <select
+                    disabled={!isAdmin}
+                    value={pushBuzzer}
+                    onChange={(e) => setPushBuzzer(e.target.value as BuzzerPatternName)}
+                    className="w-full px-2 py-2 rounded-xl border border-slate-300 bg-white"
+                  >
+                    <option value="none">Silent</option>
+                    <option value="single">Single</option>
+                    <option value="double">Double</option>
+                    <option value="warning">Warning</option>
+                    <option value="alarm">Alarm</option>
+                    <option value="sos">SOS</option>
                   </select>
                 </div>
                 <div>
@@ -961,7 +1042,7 @@ export const OledPage: React.FC<{
                     disabled={!isAdmin}
                     value={pushTtl}
                     onChange={(e) => setPushTtl(Number(e.target.value) || 15)}
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 font-mono"
+                    className="w-full px-2.5 py-2 rounded-xl border border-slate-300 font-mono"
                   />
                 </div>
               </div>
@@ -989,6 +1070,18 @@ export const OledPage: React.FC<{
             </div>
           </div>
         </div>
+      )}
+
+      {/* TAB: Alarms & Buzzer */}
+      {activeTab === "alarms" && (
+        <AlarmsBuzzerTab
+          isAdmin={isAdmin}
+          buzzerConfig={draftConfig.buzzer}
+          onChangeBuzzerConfig={(nextBuzzer) => setDraftConfig({ ...draftConfig, buzzer: nextBuzzer })}
+          onSaveBuzzerConfig={handleSaveConfig}
+          onStatusRefresh={() => loadStatus(false)}
+          notify={notify}
+        />
       )}
 
       {/* TAB 2: Logo & Splash Screen */}
@@ -1729,13 +1822,29 @@ export const OledPage: React.FC<{
 
             <div className="bg-slate-900 text-slate-100 rounded-2xl p-4 space-y-2 border border-slate-800">
               <div className="flex items-center justify-between">
-                <span className="text-xs font-bold text-sky-400">Node-RED Import Flow JSON</span>
+                <span className="text-xs font-bold text-rose-400">Alarm Trigger & Buzzer curl Examples</span>
+                <button
+                  onClick={() => copyText(alarmCurlExample, "Alarm API curl")}
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
+                >
+                  <Copy className="w-3.5 h-3.5" />
+                  {t("oledAlarmCopyApiCurl")}
+                </button>
+              </div>
+              <pre className="text-[11px] font-mono text-slate-300 overflow-x-auto whitespace-pre-wrap break-all">
+                {alarmCurlExample}
+              </pre>
+            </div>
+
+            <div className="bg-slate-900 text-slate-100 rounded-2xl p-4 space-y-2 border border-slate-800">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-sky-400">Node-RED Import Flow JSON (OLED + Buzzer Alarm)</span>
                 <button
                   onClick={() => copyText(nodeRedFlowExample, "Node-RED Flow JSON")}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 text-xs text-slate-200 cursor-pointer"
                 >
                   <Copy className="w-3.5 h-3.5" />
-                  {t("oledCopyNodeRedFlow")}
+                  {t("oledAlarmCopyNodeRed")}
                 </button>
               </div>
               <pre className="text-[11px] font-mono text-slate-300 max-h-64 overflow-auto">

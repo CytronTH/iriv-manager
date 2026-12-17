@@ -607,6 +607,33 @@ export const th = {
   oledCopyCurl: "คัดลอกคำสั่ง curl",
   oledCopyNodeRedFlow: "คัดลอก Node-RED Flow JSON",
   oledAdminOnlyHint: "เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สามารถแก้ไขการตั้งค่าหรือควบคุมจอ OLED ได้",
+
+  // OLED Buzzer & Alarm Engine
+  oledTabAlarms: "Alarm & Buzzer",
+  oledBuzzerTitle: "เสียงเตือน Buzzer บนบอร์ด (GPIO 19)",
+  oledBuzzerDesc: "ควบคุม Active Piezo Buzzer บนบอร์ด Cytron IRIV PiControl สำหรับเสียงตอบรับเวลากดปุ่มและเสียงเตือน Alarm",
+  oledBuzzerEnabled: "เปิดใช้งาน Buzzer",
+  oledBuzzerBeepOnBtn: "ส่งเสียงติ๊ดเมื่อกดปุ่ม User (GPIO 4) หน้าเครื่อง",
+  oledBuzzerMute: "ปิดเสียงชั่วคราวทั้งหมด (Mute)",
+  oledBuzzerPin: "ขา GPIO ของ Buzzer (ค่าเริ่มต้น IRIV: 19)",
+  oledBuzzerShortMs: "ความยาวเสียงกดสั้น (ms)",
+  oledBuzzerLongMs: "ความยาวเสียงกดค้าง (ms)",
+  oledBuzzerTestLabel: "ทดสอบรูปแบบเสียง Buzzer",
+  oledBuzzerSilenceBtn: "หยุดเสียงทันที",
+  oledBuzzerPatternLabel: "เสียง Buzzer",
+  oledAlarmBannerTitle: "กำลังแจ้งเตือน Alarm",
+  oledAlarmAckAllBtn: "รับทราบ & ปิดเสียง (Ack)",
+  oledAlarmRulesTitle: "ตั้งเงื่อนไขอัตโนมัติ (Alarm Rules)",
+  oledAlarmRulesDesc: "สั่งร้อง Buzzer และขึ้นหน้า Alarm บนจอ OLED อัตโนมัติเมื่อค่าสถานะบอร์ดเข้าเงื่อนไข (กดปุ่ม User GPIO 4 เพื่อเงียบเสียงและรับทราบได้ทันที)",
+  oledAlarmAddRuleBtn: "เพิ่มเงื่อนไข Alarm",
+  oledAlarmEditRuleTitle: "แก้ไขเงื่อนไข Alarm",
+  oledAlarmNewRuleTitle: "สร้างเงื่อนไข Alarm ใหม่",
+  oledAlarmTestRuleBtn: "ทดสอบ",
+  oledAlarmTriggerTitle: "สั่ง Alarm ทดสอบ / เรียกด้วยตนเอง",
+  oledAlarmTriggerDesc: "ทดสอบสั่ง Alarm ทั้งจอ OLED และเสียง Buzzer (ทำงานเหมือนเรียกผ่าน API POST /api/oled/alarms/trigger)",
+  oledAlarmTriggerBtn: "สั่ง Alarm ทันที",
+  oledAlarmCopyApiCurl: "คัดลอกคำสั่ง curl Alarm API",
+  oledAlarmCopyNodeRed: "คัดลอก Node-RED Flow สำหรับ Alarm",
 } as const;
 
 export type TranslationKey = keyof typeof th;

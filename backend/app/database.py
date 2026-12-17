@@ -245,6 +245,16 @@ DEFAULT_OLED_CONFIG: dict[str, Any] = {
         "short_press_action": "next_page",  # "next_page" | "wake_only"
         "long_press_action": "toggle_power",  # "toggle_power" | "show_qr" | "show_network"
     },
+    "buzzer": {
+        "enabled": True,
+        "gpio_chip": "auto",
+        "gpio_pin": 19,
+        "active_high": True,
+        "beep_on_button": True,
+        "button_short_ms": 60,
+        "button_long_ms": 160,
+        "mute": False,
+    },
     "push_api": {
         "enabled": True,
         "api_key": "",
@@ -271,6 +281,138 @@ DEFAULT_UPDATER_CONFIG: dict[str, Any] = {
     "branch": "main",
     "github_repo": "CytronTH/iriv-manager",
 }
+
+
+DEFAULT_ALARM_RULES: list[dict[str, Any]] = [
+    {
+        "name": "High SoC Temperature",
+        "enabled": 0,
+        "metric": "temperature_c",
+        "operator": ">=",
+        "threshold": 75.0,
+        "duration_seconds": 10,
+        "cooldown_seconds": 120,
+        "severity": "critical",
+        "oled_title": "TEMP HIGH",
+        "oled_message": "SoC Temp: {value} C\nCheck Cooling",
+        "show_on_oled": 1,
+        "oled_ttl_seconds": 0,
+        "buzzer_pattern": "alarm",
+        "buzzer_repeat_interval": 15,
+    },
+    {
+        "name": "High CPU Usage",
+        "enabled": 0,
+        "metric": "cpu_percent",
+        "operator": ">=",
+        "threshold": 90.0,
+        "duration_seconds": 30,
+        "cooldown_seconds": 120,
+        "severity": "warning",
+        "oled_title": "CPU HIGH",
+        "oled_message": "CPU Load: {value}%\nLimit: {threshold}%",
+        "show_on_oled": 1,
+        "oled_ttl_seconds": 30,
+        "buzzer_pattern": "double",
+        "buzzer_repeat_interval": 0,
+    },
+    {
+        "name": "High Memory Usage",
+        "enabled": 0,
+        "metric": "memory_percent",
+        "operator": ">=",
+        "threshold": 90.0,
+        "duration_seconds": 30,
+        "cooldown_seconds": 120,
+        "severity": "warning",
+        "oled_title": "RAM HIGH",
+        "oled_message": "Memory: {value}%\nLimit: {threshold}%",
+        "show_on_oled": 1,
+        "oled_ttl_seconds": 30,
+        "buzzer_pattern": "double",
+        "buzzer_repeat_interval": 0,
+    },
+    {
+        "name": "Low Disk Space",
+        "enabled": 0,
+        "metric": "disk_percent",
+        "operator": ">=",
+        "threshold": 90.0,
+        "duration_seconds": 30,
+        "cooldown_seconds": 300,
+        "severity": "warning",
+        "oled_title": "DISK FULL",
+        "oled_message": "Disk Used: {value}%\nClean Storage",
+        "show_on_oled": 1,
+        "oled_ttl_seconds": 30,
+        "buzzer_pattern": "triple",
+        "buzzer_repeat_interval": 0,
+    },
+    {
+        "name": "4G Cellular Disconnected",
+        "enabled": 0,
+        "metric": "cellular_connected",
+        "operator": "==",
+        "threshold": 0.0,
+        "duration_seconds": 60,
+        "cooldown_seconds": 180,
+        "severity": "critical",
+        "oled_title": "4G OFFLINE",
+        "oled_message": "Cellular Link Down\nCheck SIM / Antenna",
+        "show_on_oled": 1,
+        "oled_ttl_seconds": 0,
+        "buzzer_pattern": "alarm",
+        "buzzer_repeat_interval": 30,
+    },
+    {
+        "name": "Weak 4G Signal (RSRP)",
+        "enabled": 0,
+        "metric": "cellular_rsrp",
+        "operator": "<=",
+        "threshold": -115.0,
+        "duration_seconds": 30,
+        "cooldown_seconds": 180,
+        "severity": "warning",
+        "oled_title": "4G WEAK SIG",
+        "oled_message": "RSRP: {value} dBm\nCheck Antenna",
+        "show_on_oled": 1,
+        "oled_ttl_seconds": 20,
+        "buzzer_pattern": "double",
+        "buzzer_repeat_interval": 0,
+    },
+    {
+        "name": "Watchdog Ping Failures",
+        "enabled": 0,
+        "metric": "watchdog_failures",
+        "operator": ">=",
+        "threshold": 3.0,
+        "duration_seconds": 5,
+        "cooldown_seconds": 180,
+        "severity": "critical",
+        "oled_title": "NET WATCHDOG",
+        "oled_message": "Ping Fails: {value}\nAuto-Recovering",
+        "show_on_oled": 1,
+        "oled_ttl_seconds": 0,
+        "buzzer_pattern": "alarm",
+        "buzzer_repeat_interval": 20,
+    },
+    {
+        "name": "Ethernet eth0 Disconnected",
+        "enabled": 0,
+        "metric": "eth0_up",
+        "operator": "==",
+        "threshold": 0.0,
+        "duration_seconds": 15,
+        "cooldown_seconds": 120,
+        "severity": "warning",
+        "oled_title": "ETH0 DOWN",
+        "oled_message": "LAN Port eth0 Down\nCheck Cable",
+        "show_on_oled": 1,
+        "oled_ttl_seconds": 0,
+        "buzzer_pattern": "double",
+        "buzzer_repeat_interval": 0,
+    },
+]
 
 
 def utc_now_iso() -> str:
@@ -347,6 +489,26 @@ class Database:
                     category TEXT NOT NULL,
                     message TEXT NOT NULL,
                     details_json TEXT NOT NULL DEFAULT '{}'
+                );
+
+                CREATE TABLE IF NOT EXISTS alarm_rules (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    metric TEXT NOT NULL,
+                    operator TEXT NOT NULL DEFAULT '>=',
+                    threshold REAL NOT NULL DEFAULT 0.0,
+                    duration_seconds INTEGER NOT NULL DEFAULT 10,
+                    cooldown_seconds INTEGER NOT NULL DEFAULT 120,
+                    severity TEXT NOT NULL DEFAULT 'warning',
+                    oled_title TEXT NOT NULL DEFAULT 'ALARM',
+                    oled_message TEXT NOT NULL DEFAULT '',
+                    show_on_oled INTEGER NOT NULL DEFAULT 1,
+                    oled_ttl_seconds INTEGER NOT NULL DEFAULT 0,
+                    buzzer_pattern TEXT NOT NULL DEFAULT 'alarm',
+                    buzzer_repeat_interval INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_event_logs_ts ON event_logs(timestamp DESC);
@@ -450,6 +612,39 @@ class Database:
                             p["roaming_enabled"],
                             p["is_preset"],
                             p["is_active"],
+                            now,
+                            now,
+                        ),
+                    )
+
+            # Seed default alarm rule templates if empty (disabled by default)
+            rule_count = cur.execute("SELECT COUNT(*) AS cnt FROM alarm_rules").fetchone()["cnt"]
+            if rule_count == 0:
+                for r in DEFAULT_ALARM_RULES:
+                    cur.execute(
+                        """
+                        INSERT INTO alarm_rules (
+                            name, enabled, metric, operator, threshold, duration_seconds,
+                            cooldown_seconds, severity, oled_title, oled_message,
+                            show_on_oled, oled_ttl_seconds, buzzer_pattern,
+                            buzzer_repeat_interval, created_at, updated_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            r["name"],
+                            r["enabled"],
+                            r["metric"],
+                            r["operator"],
+                            r["threshold"],
+                            r["duration_seconds"],
+                            r["cooldown_seconds"],
+                            r["severity"],
+                            r["oled_title"],
+                            r["oled_message"],
+                            r["show_on_oled"],
+                            r["oled_ttl_seconds"],
+                            r["buzzer_pattern"],
+                            r["buzzer_repeat_interval"],
                             now,
                             now,
                         ),
@@ -696,3 +891,99 @@ class Database:
         with self._lock:
             self._conn.execute("DELETE FROM event_logs")
             self._conn.commit()
+
+    # ── Alarm Rules ───────────────────────────────────────────────────────
+    @staticmethod
+    def _row_to_alarm_rule(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["enabled"] = bool(d["enabled"])
+        d["show_on_oled"] = bool(d["show_on_oled"])
+        return d
+
+    def list_alarm_rules(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM alarm_rules ORDER BY id ASC").fetchall()
+            return [self._row_to_alarm_rule(r) for r in rows]
+
+    def get_alarm_rule(self, rule_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute("SELECT * FROM alarm_rules WHERE id = ?", (rule_id,)).fetchone()
+            return self._row_to_alarm_rule(row) if row else None
+
+    def create_alarm_rule(self, data: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO alarm_rules (
+                    name, enabled, metric, operator, threshold, duration_seconds,
+                    cooldown_seconds, severity, oled_title, oled_message,
+                    show_on_oled, oled_ttl_seconds, buzzer_pattern,
+                    buzzer_repeat_interval, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    data["name"],
+                    1 if data.get("enabled", True) else 0,
+                    data["metric"],
+                    data.get("operator", ">="),
+                    float(data.get("threshold", 0.0)),
+                    int(data.get("duration_seconds", 10)),
+                    int(data.get("cooldown_seconds", 120)),
+                    data.get("severity", "warning"),
+                    data.get("oled_title", "ALARM"),
+                    data.get("oled_message", ""),
+                    1 if data.get("show_on_oled", True) else 0,
+                    int(data.get("oled_ttl_seconds", 0)),
+                    data.get("buzzer_pattern", "alarm"),
+                    int(data.get("buzzer_repeat_interval", 0)),
+                    now,
+                    now,
+                ),
+            )
+            self._conn.commit()
+            return self.get_alarm_rule(int(cur.lastrowid))  # type: ignore[return-value]
+
+    def update_alarm_rule(self, rule_id: int, data: dict[str, Any]) -> dict[str, Any] | None:
+        existing = self.get_alarm_rule(rule_id)
+        if existing is None:
+            return None
+        now = utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE alarm_rules
+                SET name = ?, enabled = ?, metric = ?, operator = ?, threshold = ?,
+                    duration_seconds = ?, cooldown_seconds = ?, severity = ?,
+                    oled_title = ?, oled_message = ?, show_on_oled = ?,
+                    oled_ttl_seconds = ?, buzzer_pattern = ?,
+                    buzzer_repeat_interval = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    data.get("name", existing["name"]),
+                    1 if data.get("enabled", existing["enabled"]) else 0,
+                    data.get("metric", existing["metric"]),
+                    data.get("operator", existing["operator"]),
+                    float(data.get("threshold", existing["threshold"])),
+                    int(data.get("duration_seconds", existing["duration_seconds"])),
+                    int(data.get("cooldown_seconds", existing["cooldown_seconds"])),
+                    data.get("severity", existing["severity"]),
+                    data.get("oled_title", existing["oled_title"]),
+                    data.get("oled_message", existing["oled_message"]),
+                    1 if data.get("show_on_oled", existing["show_on_oled"]) else 0,
+                    int(data.get("oled_ttl_seconds", existing["oled_ttl_seconds"])),
+                    data.get("buzzer_pattern", existing["buzzer_pattern"]),
+                    int(data.get("buzzer_repeat_interval", existing["buzzer_repeat_interval"])),
+                    now,
+                    rule_id,
+                ),
+            )
+            self._conn.commit()
+            return self.get_alarm_rule(rule_id)
+
+    def delete_alarm_rule(self, rule_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM alarm_rules WHERE id = ?", (rule_id,))
+            self._conn.commit()
+            return cur.rowcount > 0

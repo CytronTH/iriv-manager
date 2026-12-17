@@ -298,6 +298,7 @@ def test_nodered_oled_real_flows_auto_takeover_and_safe_restore(tmp_path: Path, 
         {"id": "node-clr-1", "type": "Clear", "z": "tab-oled", "name": "Clear", "display": "cfg-oled-1"},
         {"id": "node-exec-1", "type": "exec", "z": "tab-oled", "name": "Legacy OLED Py", "command": "python3 /opt/oled_status.py"},
         {"id": "node-btn-1", "type": "rpi-gpio in", "z": "tab-oled", "name": "User Button", "pin": "7", "intype": "up"},
+        {"id": "node-buz-1", "type": "rpi-gpio out", "z": "tab-oled", "name": "Onboard Buzzer", "pin": "35"},
         {"id": "node-di-1", "type": "rpi-gpio in", "z": "tab-plc", "name": "DI0 Sensor", "pin": "11", "intype": "up"},
         {"id": "node-plc-1", "type": "modbus-read", "z": "tab-plc", "name": "Read Tank Level"},
     ]
@@ -310,7 +311,7 @@ def test_nodered_oled_real_flows_auto_takeover_and_safe_restore(tmp_path: Path, 
     assert info["detected_hw_hint"]["i2c_bus"] == 1
     assert info["detected_hw_hint"]["i2c_address"] == "0x3c"
     matched_ids = {m["id"] for m in info["matched_nodes"]}
-    assert matched_ids == {"cfg-oled-1", "node-str-1", "node-clr-1", "node-exec-1", "node-btn-1"}
+    assert matched_ids == {"cfg-oled-1", "node-str-1", "node-clr-1", "node-exec-1", "node-btn-1", "node-buz-1"}
     assert "node-plc-1" not in matched_ids
     assert "node-di-1" not in matched_ids
 
@@ -353,3 +354,167 @@ def test_parse_gpiomon_v1_and_v2_edges() -> None:
     assert parse_gpiomon_edge("1734410000.123456789\tfalling\tgpiochip0 4") == "falling"
     assert parse_gpiomon_edge("1734410000.523456789\trising\tgpiochip0 4") == "rising"
     assert parse_gpiomon_edge("") is None
+
+
+def test_oled_buzzer_feedback_and_api(authed_client: TestClient) -> None:
+    st0 = authed_client.get("/api/oled/status").json()
+    api_key = st0["config"]["push_api"]["api_key"]
+    assert st0["buzzer"]["gpio_pin"] == 19
+    before_beeps = st0["buzzer"]["beep_count"]
+
+    # Physical button press triggers tactile buzzer click
+    authed_client.post("/api/oled/control", json={"action": "simulate_button", "press_type": "short"})
+    st1 = authed_client.get("/api/oled/status").json()
+    assert st1["buzzer"]["beep_count"] == before_beeps + 1
+
+    # API key beep & silence
+    unauth = TestClient(authed_client.app)
+    assert unauth.post("/api/oled/buzzer/beep", json={"pattern": "double"}).status_code == 401
+    r_beep = unauth.post(
+        "/api/oled/buzzer/beep",
+        headers={"X-API-Key": api_key},
+        json={"pattern": "double"},
+    )
+    assert r_beep.status_code == 200
+    assert r_beep.json()["data"]["buzzer"]["beep_count"] == before_beeps + 2
+
+    # Push message with buzzer_pattern plays buzzer too
+    r_push = unauth.post(
+        "/api/oled/push",
+        headers={"X-API-Key": api_key},
+        json={"title": "BEEP MSG", "message": "Hello", "buzzer_pattern": "single"},
+    )
+    assert r_push.status_code == 200
+    assert authed_client.get("/api/oled/status").json()["buzzer"]["beep_count"] == before_beeps + 3
+
+    # Silence endpoint works
+    assert unauth.post("/api/oled/buzzer/silence", headers={"X-API-Key": api_key}).status_code == 200
+
+    # Global mute suppresses beeps
+    authed_client.put(
+        "/api/oled/config",
+        json={
+            "buzzer": {
+                "enabled": True,
+                "gpio_chip": "auto",
+                "gpio_pin": 19,
+                "active_high": True,
+                "beep_on_button": True,
+                "button_short_ms": 60,
+                "button_long_ms": 160,
+                "mute": True,
+            }
+        },
+    )
+    cnt_before_mute = authed_client.get("/api/oled/status").json()["buzzer"]["beep_count"]
+    authed_client.post("/api/oled/control", json={"action": "simulate_button", "press_type": "short"})
+    assert authed_client.get("/api/oled/status").json()["buzzer"]["beep_count"] == cnt_before_mute
+
+
+def test_oled_alarm_rules_crud_evaluation_and_button_ack(authed_client: TestClient) -> None:
+    import asyncio
+
+    # Seeded default templates exist (8 disabled rules)
+    ov = authed_client.get("/api/oled/alarms").json()
+    assert len(ov["rules"]) >= 8
+    assert all(r["enabled"] is False for r in ov["rules"])
+
+    # Create a new enabled rule for high SoC temp
+    cr = authed_client.post(
+        "/api/oled/alarms/rules",
+        json={
+            "name": "Lab Overheat",
+            "enabled": True,
+            "metric": "temperature_c",
+            "operator": ">=",
+            "threshold": 70.0,
+            "duration_seconds": 5,
+            "cooldown_seconds": 60,
+            "severity": "critical",
+            "oled_title": "OVERHEAT",
+            "oled_message": "Temp={value}C > {threshold}C",
+            "show_on_oled": True,
+            "oled_ttl_seconds": 0,
+            "buzzer_pattern": "alarm",
+            "buzzer_repeat_interval": 10,
+        },
+    )
+    assert cr.status_code == 200
+    rule_id = cr.json()["data"]["rule"]["id"]
+
+    # Deterministic rule evaluation with duration debounce
+    oled_svc = authed_client.app.state.container.oled
+    beeps_before = oled_svc.buzzer.beep_count
+    t0 = time.monotonic()
+    fired1 = asyncio.run(oled_svc.alarms.evaluate_rules({"temperature_c": 78.5}, now=t0))
+    assert fired1 == []  # Duration (5s) not yet met
+
+    fired2 = asyncio.run(oled_svc.alarms.evaluate_rules({"temperature_c": 78.5}, now=t0 + 6.0))
+    assert len(fired2) == 1
+    assert oled_svc.buzzer.beep_count > beeps_before
+
+    st_alarm = authed_client.get("/api/oled/status").json()
+    assert st_alarm["current_page"] == "alarm"
+    assert len(st_alarm["active_alarms"]) == 1
+    assert st_alarm["active_alarms"][0]["title"] == "OVERHEAT"
+    assert "78.5C" in st_alarm["active_alarms"][0]["message"]
+
+    # Pressing physical GPIO 4 button acknowledges & silences active alarm immediately!
+    authed_client.post("/api/oled/control", json={"action": "simulate_button", "press_type": "short"})
+    st_acked = authed_client.get("/api/oled/status").json()
+    assert st_acked["active_alarms"] == []
+    assert st_acked["current_page"] != "alarm"
+
+    # Test-fire rule via API, then delete rule (auto-clears active alarm)
+    tr = authed_client.post(f"/api/oled/alarms/rules/{rule_id}/test")
+    assert tr.status_code == 200
+    assert len(authed_client.get("/api/oled/status").json()["active_alarms"]) == 1
+
+    dl = authed_client.delete(f"/api/oled/alarms/rules/{rule_id}")
+    assert dl.status_code == 200
+    assert authed_client.get("/api/oled/status").json()["active_alarms"] == []
+
+
+def test_oled_external_alarm_trigger_and_ack_api(authed_client: TestClient) -> None:
+    api_key = authed_client.get("/api/oled/status").json()["config"]["push_api"]["api_key"]
+    unauth = TestClient(authed_client.app)
+
+    # Unauthenticated blocked
+    assert unauth.post(
+        "/api/oled/alarms/trigger",
+        json={"title": "PLC TRIP", "message": "Pump 2"},
+    ).status_code == 401
+
+    # Put OLED to sleep first, then trigger external critical latched alarm via API key
+    authed_client.post("/api/oled/control", json={"action": "sleep"})
+    assert authed_client.get("/api/oled/status").json()["state"] == "SLEEPING"
+
+    r_trig = unauth.post(
+        "/api/oled/alarms/trigger",
+        headers={"X-API-Key": api_key},
+        json={
+            "title": "PLC TRIP",
+            "message": "Pump 2 Overload\nReset Relay",
+            "severity": "critical",
+            "buzzer_pattern": "alarm",
+            "buzzer_repeat_interval": 10,
+            "ttl_seconds": 0,
+            "show_on_oled": True,
+        },
+    )
+    assert r_trig.status_code == 200
+    alarm_id = r_trig.json()["data"]["alarm"]["id"]
+
+    st = authed_client.get("/api/oled/status").json()
+    assert st["state"] == "ACTIVE"
+    assert st["current_page"] == "alarm"
+    assert any(a["id"] == alarm_id and a["remaining_seconds"] is None for a in st["active_alarms"])
+
+    # Acknowledge via API key
+    r_ack = unauth.post(
+        "/api/oled/alarms/ack",
+        headers={"X-API-Key": api_key},
+        json={"alarm_id": alarm_id},
+    )
+    assert r_ack.status_code == 200
+    assert authed_client.get("/api/oled/status").json()["active_alarms"] == []

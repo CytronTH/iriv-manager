@@ -830,6 +830,7 @@ export const api = {
     ttl_seconds?: number;
     priority?: "normal" | "alert";
     wake_screen?: boolean;
+    buzzer_pattern?: BuzzerPatternName;
   }) =>
     request<{ ok: boolean; message: string; data: Record<string, unknown> }>("/api/oled/push", {
       method: "POST",
@@ -841,6 +842,55 @@ export const api = {
     }),
   regenerateOledApiKey: () =>
     request<{ ok: boolean; message: string; data: { api_key: string } }>("/api/oled/push-api/regenerate-key", {
+      method: "POST",
+    }),
+
+  // OLED Buzzer & Alarms
+  buzzerBeep: (payload: { pattern?: BuzzerPatternName; duration_ms?: number; repeat?: number; gap_ms?: number }) =>
+    request<{ ok: boolean; message: string; data: { buzzer: BuzzerStatus } }>("/api/oled/buzzer/beep", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  buzzerSilence: () =>
+    request<{ ok: boolean; message: string; data: { buzzer: BuzzerStatus } }>("/api/oled/buzzer/silence", {
+      method: "POST",
+    }),
+  getOledAlarms: () => request<AlarmsOverview>("/api/oled/alarms"),
+  triggerOledAlarm: (payload: {
+    title: string;
+    message?: string;
+    lines?: string[];
+    severity?: "warning" | "critical";
+    buzzer_pattern?: BuzzerPatternName;
+    buzzer_repeat_interval?: number;
+    ttl_seconds?: number;
+    show_on_oled?: boolean;
+  }) =>
+    request<{ ok: boolean; message: string; data: { alarm: ActiveAlarm } }>("/api/oled/alarms/trigger", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  ackOledAlarms: (alarm_id?: string | null) =>
+    request<{ ok: boolean; message: string }>("/api/oled/alarms/ack", {
+      method: "POST",
+      body: JSON.stringify({ alarm_id: alarm_id ?? null }),
+    }),
+  createAlarmRule: (payload: Omit<AlarmRule, "id" | "created_at" | "updated_at">) =>
+    request<{ ok: boolean; message: string; data: { rule: AlarmRule } }>("/api/oled/alarms/rules", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateAlarmRule: (ruleId: number, payload: Partial<Omit<AlarmRule, "id" | "created_at" | "updated_at">>) =>
+    request<{ ok: boolean; message: string; data: { rule: AlarmRule } }>(`/api/oled/alarms/rules/${ruleId}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteAlarmRule: (ruleId: number) =>
+    request<{ ok: boolean; message: string }>(`/api/oled/alarms/rules/${ruleId}`, {
+      method: "DELETE",
+    }),
+  testAlarmRule: (ruleId: number) =>
+    request<{ ok: boolean; message: string; data: { alarm: ActiveAlarm } }>(`/api/oled/alarms/rules/${ruleId}/test`, {
       method: "POST",
     }),
 };
@@ -911,6 +961,100 @@ export interface OledButtonConfig {
   long_press_action: "toggle_power" | "show_qr" | "show_network";
 }
 
+export type BuzzerPatternName =
+  | "none"
+  | "click"
+  | "long_click"
+  | "single"
+  | "double"
+  | "triple"
+  | "warning"
+  | "alarm"
+  | "sos"
+  | "continuous_pulse";
+
+export interface OledBuzzerConfig {
+  enabled: boolean;
+  gpio_chip: string;
+  gpio_pin: number;
+  active_high: boolean;
+  beep_on_button: boolean;
+  button_short_ms: number;
+  button_long_ms: number;
+  mute: boolean;
+}
+
+export interface BuzzerStatus {
+  enabled: boolean;
+  mute: boolean;
+  gpio_chip: string;
+  gpio_pin: number;
+  active_high: boolean;
+  beep_on_button: boolean;
+  is_sounding: boolean;
+  beep_count: number;
+  last_pattern: string;
+  last_error: string;
+}
+
+export type AlarmMetricName =
+  | "temperature_c"
+  | "cpu_percent"
+  | "memory_percent"
+  | "disk_percent"
+  | "cellular_connected"
+  | "cellular_rsrp"
+  | "watchdog_failures"
+  | "eth0_up";
+
+export type AlarmOperatorName = ">" | ">=" | "<" | "<=" | "==" | "!=";
+
+export interface AlarmRule {
+  id: number;
+  name: string;
+  enabled: boolean;
+  metric: AlarmMetricName;
+  operator: AlarmOperatorName;
+  threshold: number;
+  duration_seconds: number;
+  cooldown_seconds: number;
+  severity: "warning" | "critical";
+  oled_title: string;
+  oled_message: string;
+  show_on_oled: boolean;
+  oled_ttl_seconds: number;
+  buzzer_pattern: BuzzerPatternName;
+  buzzer_repeat_interval: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ActiveAlarm {
+  id: string;
+  source: string;
+  rule_id: number | null;
+  rule_name: string;
+  title: string;
+  message: string;
+  lines: string[];
+  severity: "warning" | "critical";
+  show_on_oled: boolean;
+  buzzer_pattern: BuzzerPatternName;
+  buzzer_repeat_interval: number;
+  value: number | null;
+  triggered_at: string;
+  ttl_seconds: number;
+  remaining_seconds: number | null;
+  acknowledged: boolean;
+}
+
+export interface AlarmsOverview {
+  active_alarms: ActiveAlarm[];
+  rules: AlarmRule[];
+  metrics_snapshot: Record<string, number | null>;
+  buzzer: BuzzerStatus;
+}
+
 export interface OledPushApiConfig {
   enabled: boolean;
   api_key: string;
@@ -949,6 +1093,7 @@ export interface OledConfig {
   qr_code: OledQrConfig;
   logo: OledLogoConfig;
   button: OledButtonConfig;
+  buzzer: OledBuzzerConfig;
   push_api: OledPushApiConfig;
   nodered_takeover: {
     auto_takeover: boolean;
@@ -968,6 +1113,7 @@ export interface OledConfigPatch {
   custom_text: OledCustomTextConfig;
   qr_code: OledQrConfig;
   button: OledButtonConfig;
+  buzzer: OledBuzzerConfig;
   push_api: Omit<OledPushApiConfig, "api_key">;
   auto_takeover: boolean;
 }
@@ -1000,6 +1146,8 @@ export interface OledStatus {
   button_chip: string;
   button_press_count: number;
   button_last_error: string;
+  buzzer: BuzzerStatus;
+  active_alarms: ActiveAlarm[];
   active_override: OledOverrideState | null;
   nodered: OledNodeRedStatus;
   config: OledConfig;

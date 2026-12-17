@@ -552,6 +552,17 @@ class OledButtonConfigUpdate(BaseModel):
     long_press_action: Literal["toggle_power", "show_qr", "show_network"] = "toggle_power"
 
 
+class OledBuzzerConfigUpdate(BaseModel):
+    enabled: bool = True
+    gpio_chip: str = Field(default="auto", min_length=1, max_length=32)
+    gpio_pin: int = Field(default=19, ge=0, le=53)
+    active_high: bool = True
+    beep_on_button: bool = True
+    button_short_ms: int = Field(default=60, ge=15, le=1000)
+    button_long_ms: int = Field(default=160, ge=30, le=2000)
+    mute: bool = False
+
+
 class OledPushApiConfigUpdate(BaseModel):
     enabled: bool = True
     allow_localhost_no_key: bool = False
@@ -565,6 +576,7 @@ class OledConfigUpdate(BaseModel):
     custom_text: OledCustomTextUpdate | None = None
     qr_code: OledQrConfigUpdate | None = None
     button: OledButtonConfigUpdate | None = None
+    buzzer: OledBuzzerConfigUpdate | None = None
     push_api: OledPushApiConfigUpdate | None = None
     auto_takeover: bool | None = None
 
@@ -592,6 +604,33 @@ class OledLogoUploadRequest(BaseModel):
     invert: bool = False
 
 
+BuzzerPatternName = Literal[
+    "none",
+    "click",
+    "long_click",
+    "single",
+    "double",
+    "triple",
+    "warning",
+    "alarm",
+    "sos",
+    "continuous_pulse",
+]
+
+AlarmMetricName = Literal[
+    "temperature_c",
+    "cpu_percent",
+    "memory_percent",
+    "disk_percent",
+    "cellular_connected",
+    "cellular_rsrp",
+    "watchdog_failures",
+    "eth0_up",
+]
+
+AlarmOperatorName = Literal[">", ">=", "<", "<=", "==", "!="]
+
+
 class OledPushMessageRequest(BaseModel):
     title: str = Field(default="MESSAGE", max_length=32)
     message: str = Field(default="", max_length=300)
@@ -599,6 +638,7 @@ class OledPushMessageRequest(BaseModel):
     ttl_seconds: int | None = Field(default=None, ge=1, le=3600)
     priority: Literal["normal", "alert"] = "normal"
     wake_screen: bool = True
+    buzzer_pattern: BuzzerPatternName = "none"
 
     @model_validator(mode="after")
     def validate_has_content(self) -> "OledPushMessageRequest":
@@ -607,6 +647,70 @@ class OledPushMessageRequest(BaseModel):
         if not has_msg and not has_lines:
             raise ValueError("Either 'message' or non-empty 'lines' is required")
         return self
+
+
+class BuzzerBeepRequest(BaseModel):
+    pattern: BuzzerPatternName | None = None
+    duration_ms: int | None = Field(default=None, ge=15, le=3000)
+    repeat: int = Field(default=1, ge=1, le=10)
+    gap_ms: int = Field(default=100, ge=20, le=2000)
+
+
+class AlarmRuleCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    enabled: bool = True
+    metric: AlarmMetricName
+    operator: AlarmOperatorName = ">="
+    threshold: float
+    duration_seconds: int = Field(default=10, ge=0, le=3600)
+    cooldown_seconds: int = Field(default=120, ge=5, le=86400)
+    severity: Literal["warning", "critical"] = "warning"
+    oled_title: str = Field(default="ALARM", min_length=1, max_length=32)
+    oled_message: str = Field(default="{name}: {value}", max_length=240)
+    show_on_oled: bool = True
+    oled_ttl_seconds: int = Field(default=0, ge=0, le=3600)
+    buzzer_pattern: BuzzerPatternName = "alarm"
+    buzzer_repeat_interval: int = Field(default=0, ge=0, le=3600)
+
+
+class AlarmRuleUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    enabled: bool | None = None
+    metric: AlarmMetricName | None = None
+    operator: AlarmOperatorName | None = None
+    threshold: float | None = None
+    duration_seconds: int | None = Field(default=None, ge=0, le=3600)
+    cooldown_seconds: int | None = Field(default=None, ge=5, le=86400)
+    severity: Literal["warning", "critical"] | None = None
+    oled_title: str | None = Field(default=None, min_length=1, max_length=32)
+    oled_message: str | None = Field(default=None, max_length=240)
+    show_on_oled: bool | None = None
+    oled_ttl_seconds: int | None = Field(default=None, ge=0, le=3600)
+    buzzer_pattern: BuzzerPatternName | None = None
+    buzzer_repeat_interval: int | None = Field(default=None, ge=0, le=3600)
+
+
+class AlarmTriggerRequest(BaseModel):
+    title: str = Field(default="ALARM", min_length=1, max_length=32)
+    message: str = Field(default="", max_length=300)
+    lines: list[str] | None = Field(default=None, max_length=6)
+    severity: Literal["warning", "critical"] = "critical"
+    buzzer_pattern: BuzzerPatternName = "alarm"
+    buzzer_repeat_interval: int = Field(default=0, ge=0, le=3600)
+    ttl_seconds: int = Field(default=0, ge=0, le=3600)
+    show_on_oled: bool = True
+
+    @model_validator(mode="after")
+    def validate_alarm_content(self) -> "AlarmTriggerRequest":
+        has_msg = bool(self.message and self.message.strip())
+        has_lines = bool(self.lines and any(l.strip() for l in self.lines))
+        if not has_msg and not has_lines:
+            raise ValueError("Either 'message' or non-empty 'lines' is required")
+        return self
+
+
+class AlarmAckRequest(BaseModel):
+    alarm_id: str | None = Field(default=None, max_length=64)
 
 
 class GenericActionResponse(BaseModel):

@@ -16,6 +16,8 @@ from app.modules.cellular.board_network_service import BoardNetworkService
 from app.modules.cellular.modem_service import ModemService
 from app.modules.cellular.network_manager import NetworkManagerAdapter
 from app.modules.cellular.watchdog_service import WatchdogService
+from app.modules.oled.alarm_service import AlarmManager
+from app.modules.oled.buzzer_controller import BuzzerController
 from app.modules.oled.nodered_oled import NodeRedOledManager
 from app.modules.oled.oled_button import OledButtonListener, PressType
 from app.modules.oled.oled_driver import (
@@ -83,6 +85,8 @@ class OledService:
         self.renderer = OledRenderer()
         self.nodered = NodeRedOledManager(db=db, mode=mode, nodered_search_globs=nodered_search_globs)
         self.button = OledButtonListener(on_press=self.handle_button_press, mock=self._mock)
+        self.buzzer = BuzzerController(mock=self._mock)
+        self.alarms = AlarmManager(db=db, buzzer=self.buzzer, on_oled_wake=self._on_alarm_oled_wake)
 
         self._io_lock = asyncio.Lock()
         self._loop_task: asyncio.Task[None] | None = None
@@ -101,6 +105,7 @@ class OledService:
         self._last_render_at: float = 0.0
         self._shift_idx: int = 0
         self._last_shift_at: float = time.monotonic()
+        self._last_alarm_eval_at: float = 0.0
 
         # Short telemetry cache for cellular status so AT serial isn't polled every 1s
         self._cached_cell_status: dict[str, Any] | None = None
@@ -149,6 +154,7 @@ class OledService:
                 cfg = self.get_config()
 
         self._apply_button_config(cfg)
+        self.buzzer.configure(cfg.get("buzzer", {}))
 
         if self._is_released_to_nodered(cfg) or not cfg.get("enabled", True):
             self._screen_state = "RELEASED" if self._is_released_to_nodered(cfg) else "OFF"
@@ -178,6 +184,7 @@ class OledService:
                 await self._loop_task
             self._loop_task = None
         await self.button.stop()
+        await self.buzzer.silence()
         async with self._io_lock:
             await asyncio.to_thread(self._driver.close)
 
@@ -288,8 +295,11 @@ class OledService:
         sleep_after = int(cfg["display"].get("sleep_after_seconds", 300))
         dim_after = int(cfg["display"].get("dim_after_seconds", 60))
 
-        # Keep screen awake while an alert override is active
+        # Keep screen awake while an alert override or active OLED alarm is present
         self._clear_expired_override(ts)
+        if self.alarms.get_top_oled_alarm(ts) is not None:
+            self._screen_state = "ACTIVE"
+            return self._screen_state
         if self._active_override and self._active_override.get("priority") == "alert":
             self._screen_state = "ACTIVE"
             return self._screen_state
@@ -332,6 +342,7 @@ class OledService:
         page_to_render = self._current_page
         img: Image.Image
         allow_pixel_shift = bool(cfg["display"].get("pixel_shift", True))
+        top_alarm = self.alarms.get_top_oled_alarm(now)
 
         if now < self._test_pattern_until:
             page_to_render = "test_pattern"
@@ -343,6 +354,16 @@ class OledService:
                 addr=str(cfg["hardware"].get("i2c_address", "0x3c")),
             )
             allow_pixel_shift = False
+        elif top_alarm is not None:
+            page_to_render = "alarm"
+            exp = top_alarm.get("expires_at")
+            rem = None if exp is None else max(0, int(float(exp) - now + 0.9))
+            alarm_overlay = {
+                "title": top_alarm["title"],
+                "lines": top_alarm["lines"],
+                "priority": "alert",
+            }
+            img = self.renderer.render_override(width, height, alarm_overlay, rem)
         elif self._active_override is not None:
             page_to_render = "override"
             rem = max(0, int(self._active_override["expires_at"] - now + 0.9))
@@ -404,8 +425,61 @@ class OledService:
 
             await asyncio.to_thread(_push_sync)
 
+    async def _on_alarm_oled_wake(self) -> None:
+        cfg = self.get_config()
+        if self._is_released_to_nodered(cfg):
+            return
+        self._last_activity = time.monotonic()
+        self._splash_until = 0.0
+        if not cfg.get("power_on", True):
+            cfg["power_on"] = True
+            self.save_config(cfg)
+        await self.render_once()
+
+    async def collect_alarm_metrics(self) -> dict[str, float | None]:
+        """Collect normalized numeric telemetry snapshot for Alarm Rule evaluation."""
+        sys_info = self.system.get_system_info()
+        net_cfg = self.db.get_setting("network", {})
+        interfaces = await self.network.get_interfaces(net_cfg)
+        eth0 = next((i for i in interfaces if i.get("name") == "eth0"), None)
+        eth0_up = 1.0 if (eth0 and str(eth0.get("state", "")).upper() == "UP") else 0.0
+
+        now = time.monotonic()
+        cell = self._cached_cell_status or {}
+        if not cell or (now - self._cached_cell_at) >= 5.0:
+            with contextlib.suppress(Exception):
+                cell = await self.modem.get_full_status()
+                self._cached_cell_status = cell
+                self._cached_cell_at = now
+
+        cell_state = str(cell.get("connection_state") or "").upper()
+        cell_connected = 1.0 if cell_state == "CONNECTED" else 0.0
+        rsrp_raw = (cell.get("signal") or {}).get("rsrp")
+        rsrp_val = float(rsrp_raw) if rsrp_raw is not None else None
+
+        wd = self.watchdog.get_status()
+        wd_fails = float(wd.get("consecutive_failures") or 0)
+
+        temp_raw = sys_info.get("temperature_c")
+        return {
+            "temperature_c": float(temp_raw) if temp_raw is not None else None,
+            "cpu_percent": float(sys_info.get("cpu_percent") or 0.0),
+            "memory_percent": float(sys_info.get("memory_percent") or 0.0),
+            "disk_percent": float(sys_info.get("disk_percent") or 0.0),
+            "cellular_connected": cell_connected,
+            "cellular_rsrp": rsrp_val,
+            "watchdog_failures": wd_fails,
+            "eth0_up": eth0_up,
+        }
+
     async def _render_loop(self) -> None:
         while not self._stop_event.is_set():
+            now = time.monotonic()
+            if (now - self._last_alarm_eval_at) >= 2.0:
+                self._last_alarm_eval_at = now
+                with contextlib.suppress(Exception):
+                    metrics = await self.collect_alarm_metrics()
+                    await self.alarms.evaluate_rules(metrics, now=now)
             with contextlib.suppress(Exception):
                 await self.render_once()
             try:
@@ -418,6 +492,18 @@ class OledService:
         cfg = self.get_config()
         if self._is_released_to_nodered(cfg):
             return {"ok": False, "message": "OLED control is currently released to Node-RED"}
+
+        # If an alarm is active or a non-button buzzer pattern is sounding, pressing the physical button immediately silences & acknowledges it!
+        is_non_button_buzz = self.buzzer.is_sounding and not self.buzzer.last_pattern.startswith("button_")
+        if self.alarms.has_active_alarms or is_non_button_buzz:
+            await self.alarms.acknowledge(by="gpio_button")
+            await self.buzzer.play_button_feedback("short")
+            self._last_activity = time.monotonic()
+            await self.render_once()
+            return {"ok": True, "message": "Silenced buzzer and acknowledged active alarm(s)"}
+
+        # Play tactile buzzer beep on button press
+        await self.buzzer.play_button_feedback(press_type)
 
         bcfg = cfg.get("button", {})
         if press_type == "short":
@@ -576,6 +662,8 @@ class OledService:
             cfg["qr_code"] = _deep_merge(cfg["qr_code"], patch["qr_code"])
         if patch.get("button") is not None:
             cfg["button"] = _deep_merge(cfg["button"], patch["button"])
+        if patch.get("buzzer") is not None:
+            cfg["buzzer"] = _deep_merge(cfg["buzzer"], patch["buzzer"])
         if patch.get("push_api") is not None:
             # Preserve existing api_key when updating other push_api settings
             existing_key = cfg["push_api"].get("api_key", "")
@@ -586,6 +674,9 @@ class OledService:
 
         self.save_config(cfg)
         self._apply_button_config(cfg)
+        self.buzzer.configure(cfg.get("buzzer", {}))
+        if self.buzzer.mute or not self.buzzer.enabled:
+            await self.buzzer.silence()
         if not self._is_released_to_nodered(cfg) and cfg.get("enabled", True):
             await self.button.start()
         else:
@@ -660,6 +751,7 @@ class OledService:
         ttl_seconds: int | None = None,
         priority: str = "normal",
         wake_screen: bool = True,
+        buzzer_pattern: str = "none",
         source: str = "api",
     ) -> dict[str, Any]:
         cfg = self.get_config()
@@ -691,6 +783,8 @@ class OledService:
                 self.save_config(cfg)
 
         self._splash_until = 0.0
+        if buzzer_pattern and buzzer_pattern != "none":
+            await self.buzzer.play_pattern(buzzer_pattern)
         await self.render_once()
         self.db.add_log(
             "WARN" if priority == "alert" else "INFO",
@@ -743,8 +837,9 @@ class OledService:
         return res
 
     async def restore_nodered(self) -> dict[str, Any]:
-        # Stop driving I2C & GPIO button first so Node-RED gets a clean bus
+        # Stop driving I2C, GPIO button & buzzer first so Node-RED gets clean lines
         await self.button.stop()
+        await self.buzzer.silence()
         async with self._io_lock:
             await asyncio.to_thread(self._driver.close)
         self._screen_state = "RELEASED"
@@ -786,10 +881,15 @@ class OledService:
             else self._last_rendered_image
         )
 
+        top_alarm = self.alarms.get_top_oled_alarm(now)
         active_page_label = (
             "test_pattern"
             if now < self._test_pattern_until
-            else ("override" if override_out else ("splash" if now < self._splash_until else self._current_page))
+            else (
+                "alarm"
+                if top_alarm is not None
+                else ("override" if override_out else ("splash" if now < self._splash_until else self._current_page))
+            )
         )
 
         return {
@@ -804,6 +904,8 @@ class OledService:
             "button_chip": self.button.active_chip,
             "button_press_count": self.button.press_count,
             "button_last_error": self.button.last_error,
+            "buzzer": self.buzzer.get_status(),
+            "active_alarms": self.alarms.list_active_alarms(),
             "active_override": override_out,
             "nodered": nr_status,
             "config": cfg,
