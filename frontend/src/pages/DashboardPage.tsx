@@ -13,7 +13,12 @@ import {
 import { api, type FullStatus } from "../api/client";
 import { SignalGauge } from "../components/SignalGauge";
 import { SimulatorBar } from "../components/SimulatorBar";
+import { SimSoftResetButton } from "../components/SimSoftResetButton";
 import type { PageId } from "../components/Layout";
+import {
+  DEFAULT_SOFT_REBOOT_COOLDOWN_SEC,
+  useSoftRebootCooldown,
+} from "../hooks/useSoftRebootCooldown";
 import { useI18n } from "../i18n";
 
 function formatBytes(bytes: number): string {
@@ -45,17 +50,19 @@ export const DashboardPage: React.FC<{
   const [status, setStatus] = useState<FullStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const { cooldown: rebootCooldown, startCooldown, syncFromServer } = useSoftRebootCooldown();
 
   const loadStatus = useCallback(async () => {
     try {
       const data = await api.getStatus();
       setStatus(data);
+      syncFromServer(data.soft_reboot_cooldown_remaining);
     } catch (e) {
       notify("error", e instanceof Error ? e.message : "Failed to load status");
     } finally {
       setLoading(false);
     }
-  }, [notify]);
+  }, [notify, syncFromServer]);
 
   useEffect(() => {
     loadStatus();
@@ -64,16 +71,23 @@ export const DashboardPage: React.FC<{
   }, [loadStatus]);
 
   const runAction = async (kind: "connect" | "reboot" | "hard") => {
+    if (kind === "reboot" && rebootCooldown > 0) return;
     if (kind === "hard" && !window.confirm(t("confirmHardReset"))) return;
     setActionBusy(kind);
     try {
-      const res =
-        kind === "connect"
-          ? await api.connectActive()
-          : kind === "reboot"
-          ? await api.softReboot()
-          : await api.hardResetGpio();
-      notify(res.ok ? "success" : "error", res.message);
+      if (kind === "reboot") {
+        const res = await api.softReboot();
+        if (res.ok) {
+          startCooldown(res.data?.cooldown_remaining ?? DEFAULT_SOFT_REBOOT_COOLDOWN_SEC);
+        } else if (res.data?.cooldown_remaining) {
+          startCooldown(res.data.cooldown_remaining);
+        }
+        notify(res.ok ? "success" : "warn", res.message);
+      } else {
+        const res =
+          kind === "connect" ? await api.connectActive() : await api.hardResetGpio();
+        notify(res.ok ? "success" : "error", res.message);
+      }
       await loadStatus();
     } catch (e) {
       notify("error", e instanceof Error ? e.message : "Action failed");
@@ -156,12 +170,14 @@ export const DashboardPage: React.FC<{
               {t("btnReconnect")}
             </button>
             <button
-              disabled={actionBusy !== null}
+              disabled={actionBusy !== null || rebootCooldown > 0}
               onClick={() => runAction("reboot")}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition disabled:opacity-50 cursor-pointer disabled:cursor-not-allowed"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              {t("btnSoftReboot")}
+              <RotateCcw className={`w-3.5 h-3.5 ${actionBusy === "reboot" ? "animate-spin" : ""}`} />
+              <span className="tabular-nums">
+                {rebootCooldown > 0 ? `${t("btnSoftReboot")} (${rebootCooldown}s)` : t("btnSoftReboot")}
+              </span>
             </button>
             <button
               disabled={actionBusy !== null}
@@ -242,7 +258,30 @@ export const DashboardPage: React.FC<{
             <dl className="grid grid-cols-2 gap-x-4 gap-y-2.5 text-xs">
               <div>
                 <dt className="text-slate-500">{t("simState")}</dt>
-                <dd className="font-mono font-semibold text-slate-900 mt-0.5">{status.sim.state}</dd>
+                <dd className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                  <span
+                    className={`font-mono font-semibold ${
+                      status.sim.state === "NOT INSERTED"
+                        ? "text-rose-600"
+                        : status.sim.state === "READY"
+                        ? "text-emerald-700"
+                        : "text-slate-900"
+                    }`}
+                  >
+                    {status.sim.state}
+                  </span>
+                  {(status.sim.state === "NOT INSERTED" ||
+                    (rebootCooldown > 0 &&
+                      status.sim.state !== "READY" &&
+                      status.sim.state !== "SIM PIN" &&
+                      status.sim.state !== "SIM PUK")) && (
+                    <SimSoftResetButton
+                      busy={actionBusy === "reboot"}
+                      cooldown={rebootCooldown}
+                      onTrigger={() => runAction("reboot")}
+                    />
+                  )}
+                </dd>
               </div>
               <div>
                 <dt className="text-slate-500">{t("usbMode")}</dt>

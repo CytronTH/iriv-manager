@@ -18,6 +18,7 @@ class UserInfo(BaseModel):
     username: str
     must_change_password: bool = False
     mode: Literal["hardware", "mock"] = "mock"
+    role: Literal["admin", "support"] = "admin"
 
 
 class ChangePasswordRequest(BaseModel):
@@ -200,6 +201,24 @@ class SimulatorUpdateRequest(BaseModel):
     carrier: str | None = None
     assigned_ip: str | None = None
     eth_connected: bool | None = None
+
+
+# ── Remote Support (Cloudflare Tunnel & Web Terminal) ─────────────────────────
+class TunnelStartRequest(BaseModel):
+    mode: Literal["quick", "named"] = "quick"
+    duration_minutes: int = Field(default=60, ge=0, le=1440)
+    enable_support_passcode: bool = True
+
+
+class TunnelExtendRequest(BaseModel):
+    extra_minutes: int = Field(default=30, ge=5, le=240)
+
+
+class RemoteConfigUpdate(BaseModel):
+    default_duration_minutes: int | None = Field(default=None, ge=15, le=1440)
+    default_enable_support_passcode: bool | None = None
+    named_tunnel_token: str | None = Field(default=None, max_length=2048)
+    named_hostname_hint: str | None = Field(default=None, max_length=256)
 
 
 class GenericActionResponse(BaseModel):

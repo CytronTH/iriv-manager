@@ -13,9 +13,12 @@ import {
   X,
   AlertTriangle,
   Boxes,
+  Cloud,
+  TerminalSquare,
+  Power,
 } from "lucide-react";
 import { useI18n } from "../i18n";
-import type { UserInfo } from "../api/client";
+import type { RemoteStatus, UserInfo } from "../api/client";
 
 export type PageId =
   | "overview"
@@ -24,6 +27,8 @@ export type PageId =
   | "network"
   | "watchdog"
   | "console"
+  | "remote"
+  | "terminal"
   | "settings";
 
 interface LayoutProps {
@@ -31,6 +36,8 @@ interface LayoutProps {
   activePage: PageId;
   onSelectPage: (page: PageId) => void;
   onLogout: () => void;
+  remoteStatus: RemoteStatus | null;
+  onQuickStopRemote: () => void;
   children: React.ReactNode;
 }
 
@@ -44,6 +51,8 @@ export const Layout: React.FC<LayoutProps> = ({
   activePage,
   onSelectPage,
   onLogout,
+  remoteStatus,
+  onQuickStopRemote,
   children,
 }) => {
   const { lang, setLang, t } = useI18n();
@@ -62,6 +71,13 @@ export const Layout: React.FC<LayoutProps> = ({
         { id: "network", label: t("navNetwork"), icon: Network },
         { id: "watchdog", label: t("navWatchdog"), icon: ShieldAlert },
         { id: "console", label: t("navConsole"), icon: Terminal },
+      ],
+    },
+    {
+      title: t("groupRemote"),
+      items: [
+        { id: "remote", label: t("navRemote"), icon: Cloud },
+        { id: "terminal", label: t("navTerminal"), icon: TerminalSquare },
       ],
     },
     {
@@ -97,7 +113,10 @@ export const Layout: React.FC<LayoutProps> = ({
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">{item.label}</span>
+                  <span className="truncate flex-1 text-left">{item.label}</span>
+                  {item.id === "remote" && remoteStatus?.state === "running" && (
+                    <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                  )}
                 </button>
               );
             })}
@@ -145,7 +164,9 @@ export const Layout: React.FC<LayoutProps> = ({
 
         <div className="p-3 border-t border-slate-800 space-y-2">
           <div className="flex items-center justify-between px-3 py-1.5 text-xs text-slate-400">
-            <span>Admin: {user.username}</span>
+            <span className="truncate">
+              {user.role === "support" ? t("remoteSupportRoleBadge") : `Admin: ${user.username}`}
+            </span>
             <button
               onClick={() => setLang(lang === "th" ? "en" : "th")}
               className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-slate-800 text-slate-200 hover:bg-slate-700 cursor-pointer"
@@ -208,7 +229,37 @@ export const Layout: React.FC<LayoutProps> = ({
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
-          {user.must_change_password && activePage !== "settings" && (
+          {remoteStatus?.state === "running" && (
+            <div className="mb-5 flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-emerald-50 border border-emerald-300 text-emerald-950 text-xs sm:text-sm shadow-xs">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse shrink-0" />
+                <span className="font-semibold shrink-0">{t("remoteBannerActive")}</span>
+                {remoteStatus.public_url && (
+                  <span className="font-mono text-xs text-emerald-800 truncate hidden sm:inline">
+                    {remoteStatus.public_url}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {activePage !== "remote" && (
+                  <button
+                    onClick={() => onSelectPage("remote")}
+                    className="text-xs font-semibold px-3 py-1 rounded-lg bg-emerald-200/80 hover:bg-emerald-300/80 text-emerald-950 cursor-pointer"
+                  >
+                    {t("remoteBannerManage")}
+                  </button>
+                )}
+                <button
+                  onClick={onQuickStopRemote}
+                  className="inline-flex items-center gap-1 text-xs font-semibold px-3 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white cursor-pointer"
+                >
+                  <Power className="w-3 h-3" />
+                  {t("remoteBannerStop")}
+                </button>
+              </div>
+            </div>
+          )}
+          {user.must_change_password && user.role === "admin" && activePage !== "settings" && (
             <div className="mb-5 flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm">
               <div className="flex items-center gap-2">
                 <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0" />

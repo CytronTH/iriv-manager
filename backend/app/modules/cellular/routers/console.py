@@ -35,7 +35,7 @@ async def run_ping_test(
     _: dict[str, Any] = Depends(get_current_user),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
-    net_cfg = container.db.get_setting("network", {})
+    net_cfg, _ = container.modem.sync_network_interface()
     iface = body.interface if body.interface is not None else net_cfg.get("cellular_interface", "usb0")
     res = await container.network.ping_check(
         target=body.target,

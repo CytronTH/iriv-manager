@@ -18,6 +18,8 @@ from app.modules.cellular.serial_transport import ATResponse, SerialATTransport,
 class ModemService:
     """Single source of truth for cellular modem operations and telemetry."""
 
+    SOFT_REBOOT_COOLDOWN_SECONDS: int = 20
+
     def __init__(
         self,
         db: Database,
@@ -30,6 +32,7 @@ class ModemService:
         self.gpio = gpio
         self.mode = mode
         self._started_at = time.monotonic()
+        self._last_soft_reboot_monotonic: float = 0.0
 
         hw = self.db.get_setting("hardware", {})
         if mode == "mock":
@@ -82,8 +85,67 @@ class ModemService:
         self.driver = self._select_driver(hw.get("driver_override", "auto"))
         self.db.add_log("INFO", "MODEM", "Updated hardware settings", hw)
 
+    def sync_network_interface(
+        self,
+        usb_mode_hint: str | None = None,
+        *,
+        force_mode_sync: bool = False,
+    ) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Auto-sync saved cellular_interface with the actual detected Linux interface/USB mode."""
+        net_cfg = dict(self.db.get_setting("network", {}))
+        configured = net_cfg.get("cellular_interface", "usb0")
+        detected = self.network.detect_cellular_device(
+            preferred_iface=None if force_mode_sync else configured,
+            usb_mode_hint=usb_mode_hint,
+        )
+        if detected:
+            target_iface = detected["interface"]
+            should_update = False
+            if target_iface != configured:
+                if force_mode_sync:
+                    should_update = True
+                elif self.mode == "hardware" and not self.network.interface_exists(configured):
+                    should_update = True
+            if should_update:
+                net_cfg["cellular_interface"] = target_iface
+                self.db.set_setting("network", net_cfg)
+                self.network.sync_config(net_cfg)
+                self.db.add_log(
+                    "INFO",
+                    "NETWORK",
+                    f"Auto-synced cellular interface '{configured}' -> '{target_iface}' ({detected['mode']} via {detected['driver']})",
+                    {"previous_interface": configured, **detected},
+                )
+        return net_cfg, detected
+
+    async def ensure_data_connection(self, force_reconnect: bool = False) -> dict[str, Any]:
+        """Bring up Linux cellular data interface using whichever USB mode (QMI/MBIM/ECM/RNDIS) is active."""
+        usb_mode = "UNKNOWN"
+        try:
+            await self.ensure_driver_detected()
+            usb_mode = await self.driver.get_usb_mode()
+        except Exception:
+            usb_mode = "UNKNOWN"
+
+        hint = usb_mode if usb_mode not in ("", "UNKNOWN") else None
+        net_cfg, detected = self.sync_network_interface(usb_mode_hint=hint)
+        effective_mode = (detected["mode"] if detected else hint) or "ECM"
+        active_profile = self.db.get_active_profile()
+
+        res = await self.network.apply_network_config(
+            net_cfg,
+            profile=active_profile,
+            usb_mode_hint=effective_mode,
+            force_reconnect=force_reconnect,
+        )
+        if res.get("interface") and res["interface"] != net_cfg.get("cellular_interface"):
+            net_cfg["cellular_interface"] = res["interface"]
+            self.db.set_setting("network", net_cfg)
+            self.network.sync_config(net_cfg)
+        return res
+
     async def get_full_status(self) -> dict[str, Any]:
-        net_cfg = self.db.get_setting("network", {})
+        net_cfg, detected = self.sync_network_interface()
         active_profile = self.db.get_active_profile()
         interfaces = await self.network.get_interfaces(net_cfg)
         routes = await self.network.get_routes(net_cfg)
@@ -136,6 +198,7 @@ class ModemService:
                 "interfaces": interfaces,
                 "routes": routes,
                 "routing_mode": net_cfg.get("routing_mode", "eth_primary"),
+                "soft_reboot_cooldown_remaining": self.get_soft_reboot_cooldown_remaining(),
             }
 
         await self.ensure_driver_detected()
@@ -145,8 +208,11 @@ class ModemService:
         signal = await self.driver.get_signal_metrics()
         pdp_ip = await self.driver.get_pdp_address()
         usb_mode = await self.driver.get_usb_mode()
+        if (not usb_mode or usb_mode == "UNKNOWN") and detected and detected.get("mode"):
+            usb_mode = detected["mode"]
 
         # Derive top-level connection state
+        has_linux_ip = bool(cell_iface and cell_iface.get("ipv4"))
         if not identity.get("model") and self.mode == "hardware":
             conn_state = "MODEM_OFFLINE"
         elif sim["state"] == "NOT INSERTED":
@@ -154,7 +220,7 @@ class ModemService:
         elif sim["state"] in ("SIM PIN", "SIM PUK"):
             conn_state = "SIM_LOCKED"
         elif reg_op["registration"] in ("REGISTERED_HOME", "REGISTERED_ROAMING") and (
-            pdp_ip or (cell_iface and cell_iface.get("ipv4"))
+            has_linux_ip if (self.mode == "hardware" and cell_iface is not None) else (pdp_ip or has_linux_ip)
         ):
             conn_state = "CONNECTED"
         elif reg_op["registration"] == "SEARCHING":
@@ -187,6 +253,7 @@ class ModemService:
             "interfaces": interfaces,
             "routes": routes,
             "routing_mode": net_cfg.get("routing_mode", "eth_primary"),
+            "soft_reboot_cooldown_remaining": self.get_soft_reboot_cooldown_remaining(),
         }
 
     async def apply_profile(self, profile_id: int) -> dict[str, Any]:
@@ -204,6 +271,30 @@ class ModemService:
                 carrier_ip=assigned_ip or self.transport.assigned_ip,
                 cellular_up=all_ok,
             )
+        elif self.mode == "hardware" and all_ok:
+            # Also bring up Linux cellular interface (QMI / MBIM / ECM / RNDIS) with this profile
+            usb_mode = await self.driver.get_usb_mode()
+            net_cfg, detected = self.sync_network_interface(
+                usb_mode_hint=usb_mode if usb_mode not in ("", "UNKNOWN") else None
+            )
+            eff_mode = (detected["mode"] if detected else usb_mode) or "ECM"
+            net_res = await self.network.apply_network_config(
+                net_cfg,
+                profile=profile,
+                usb_mode_hint=eff_mode,
+                force_reconnect=True,
+            )
+            steps.append(
+                {
+                    "step": f"Establish Linux Cellular Data ({eff_mode} / {net_res.get('interface', net_cfg.get('cellular_interface', 'usb0'))})",
+                    "command": f"{net_res.get('backend', 'network')} ({eff_mode})",
+                    "ok": bool(net_res.get("ok")),
+                    "detail": net_res.get("message", "OK" if net_res.get("ok") else "Failed"),
+                }
+            )
+            if net_res.get("ipv4"):
+                assigned_ip = net_res["ipv4"]
+            all_ok = all_ok and bool(net_res.get("ok"))
 
         updated_profile = self.db.set_active_profile(profile_id) if all_ok else profile
         self.db.add_log(
@@ -255,26 +346,57 @@ class ModemService:
         return resp
 
     async def set_usb_mode(self, mode: str, reboot_now: bool = True) -> dict[str, Any]:
-        resp = await self.driver.set_usb_mode(mode)
+        target_mode = mode.upper()
+        if self.mode == "hardware":
+            await self.network.disconnect_cellular()
+
+        resp = await self.driver.set_usb_mode(target_mode)
         rebooted = False
-        if resp.ok and reboot_now:
-            r_boot = await self.driver.soft_reboot()
-            rebooted = r_boot.ok
+        expected_iface = self.network.default_interface_for_mode(target_mode)
+        if resp.ok:
+            if self.mode == "mock":
+                self.network.set_mock_state(usb_mode=target_mode)
+            net_cfg = dict(self.db.get_setting("network", {}))
+            if net_cfg.get("cellular_interface") != expected_iface:
+                net_cfg["cellular_interface"] = expected_iface
+                self.db.set_setting("network", net_cfg)
+                self.network.sync_config(net_cfg)
+
+            if reboot_now:
+                r_boot = await self.soft_reboot()
+                rebooted = r_boot.ok
+
         self.db.add_log(
             "INFO" if resp.ok else "ERROR",
             "MODEM",
-            f"Set USB network mode to {mode}" + (" and rebooted modem" if rebooted else ""),
-            {"ok": resp.ok, "error": resp.error},
+            f"Set USB network mode to {target_mode} (interface={expected_iface})"
+            + (" and rebooted modem" if rebooted else ""),
+            {"ok": resp.ok, "mode": target_mode, "expected_interface": expected_iface, "error": resp.error},
         )
         return {
             "ok": resp.ok,
-            "mode": mode,
+            "mode": target_mode,
+            "expected_interface": expected_iface,
             "rebooted": rebooted,
             "error": resp.error,
         }
 
+    def get_soft_reboot_cooldown_remaining(self) -> int:
+        if self._last_soft_reboot_monotonic <= 0:
+            return 0
+        elapsed = time.monotonic() - self._last_soft_reboot_monotonic
+        remaining = self.SOFT_REBOOT_COOLDOWN_SECONDS - elapsed
+        if remaining <= 0:
+            return 0
+        return int(remaining) + (1 if remaining % 1 > 0 else 0)
+
     async def soft_reboot(self) -> ATResponse:
         resp = await self.driver.soft_reboot()
+        if resp.ok:
+            self._last_soft_reboot_monotonic = time.monotonic()
+            # Release serial port cleanly before the USB modem drops and re-enumerates
+            if self.mode == "hardware":
+                await self.transport.close()
         self.db.add_log(
             "WARN" if resp.ok else "ERROR",
             "MODEM",

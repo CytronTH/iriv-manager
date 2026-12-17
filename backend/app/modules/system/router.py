@@ -20,6 +20,7 @@ async def get_system_overview(
     sys_info = container.system.get_system_info()
     cell_status = await container.modem.get_full_status()
     wd_status = container.watchdog.get_status()
+    remote_status = container.tunnel.get_status(include_passcode=False)
 
     modules = [
         {
@@ -41,7 +42,21 @@ async def get_system_overview(
                 "watchdog_enabled": wd_status["enabled"],
                 "watchdog_action": wd_status["last_action"],
             },
-        }
+        },
+        {
+            "id": "remote",
+            "name": "Remote Support",
+            "enabled": True,
+            "status": remote_status["state"].upper(),
+            "summary": {
+                "tunnel_state": remote_status["state"],
+                "tunnel_mode": remote_status["mode"],
+                "public_url": remote_status["public_url"],
+                "remaining_seconds": remote_status["remaining_seconds"],
+                "cloudflared_installed": remote_status["cloudflared_installed"],
+                "active_terminals": container.terminal.active_count,
+            },
+        },
     ]
 
     return {

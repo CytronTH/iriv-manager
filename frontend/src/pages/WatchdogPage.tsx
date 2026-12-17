@@ -309,6 +309,8 @@ export const WatchdogPage: React.FC<{
             <option value="MODEM">MODEM</option>
             <option value="NETWORK">NETWORK</option>
             <option value="WATCHDOG">WATCHDOG</option>
+            <option value="REMOTE">REMOTE</option>
+            <option value="TERMINAL">TERMINAL</option>
             <option value="AT">AT</option>
             <option value="AUTH">AUTH</option>
           </select>

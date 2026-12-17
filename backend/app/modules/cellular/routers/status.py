@@ -37,6 +37,14 @@ async def reconnect_active_profile(
             data=res,
         )
     ok = await container.modem.driver.reactivate_pdp()
+    if container.modem.mode == "hardware":
+        net_res = await container.modem.ensure_data_connection(force_reconnect=True)
+        ok = ok and bool(net_res.get("ok"))
+        return GenericActionResponse(
+            ok=ok,
+            message=net_res.get("message") or ("Connected" if ok else "Connection failed"),
+            data=net_res,
+        )
     return GenericActionResponse(ok=ok, message="PDP reactivated" if ok else "PDP reactivation failed")
 
 
@@ -45,10 +53,18 @@ async def soft_reboot_modem(
     _: dict[str, Any] = Depends(get_current_user),
     container: AppContainer = Depends(get_container),
 ) -> GenericActionResponse:
+    remaining = container.modem.get_soft_reboot_cooldown_remaining()
+    if remaining > 0:
+        return GenericActionResponse(
+            ok=False,
+            message=f"Modem is rebooting, please wait {remaining}s before retrying",
+            data={"cooldown_remaining": remaining},
+        )
     resp = await container.modem.soft_reboot()
     return GenericActionResponse(
         ok=resp.ok,
         message="Modem soft reboot triggered (AT+CFUN=1,1)" if resp.ok else (resp.error or "Soft reboot failed"),
+        data={"cooldown_remaining": container.modem.get_soft_reboot_cooldown_remaining()},
     )
 
 

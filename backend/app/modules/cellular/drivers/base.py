@@ -240,11 +240,11 @@ class BaseModemDriver:
     def parse_cpin(resp: ATResponse) -> str:
         if not resp.ok:
             err = (resp.error or "").upper()
-            if "SIM NOT INSERTED" in err or "CME ERROR: 10" in err:
+            if "SIM NOT INSERTED" in err or re.search(r"CME ERROR:\s*10\b", err):
                 return "NOT INSERTED"
-            if "SIM PIN" in err or "CME ERROR: 11" in err:
+            if "SIM PIN" in err or re.search(r"CME ERROR:\s*11\b", err):
                 return "SIM PIN"
-            if "SIM PUK" in err or "CME ERROR: 12" in err:
+            if "SIM PUK" in err or re.search(r"CME ERROR:\s*12\b", err):
                 return "SIM PUK"
             return "UNKNOWN"
         for line in resp.lines:

@@ -1,8 +1,9 @@
-"""Linux network interface, Static IP, DNS, traffic counters, and failover routing manager."""
+"""Linux network interface, Multi-Mode Cellular (QMI/MBIM/ECM/RNDIS), Static IP, DNS, and failover routing manager."""
 
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import re
 import shutil
@@ -11,6 +12,24 @@ import subprocess
 import time
 from pathlib import Path
 from typing import Any
+
+DRIVER_TO_USB_MODE: dict[str, str] = {
+    "qmi_wwan": "QMI",
+    "qmi_wwan_q": "QMI",
+    "cdc_mbim": "MBIM",
+    "cdc_ether": "ECM",
+    "cdc_ncm": "ECM",
+    "rndis_host": "RNDIS",
+}
+
+USB_MODE_DEFAULT_IFACE: dict[str, str] = {
+    "QMI": "wwan0",
+    "MBIM": "wwan0",
+    "ECM": "usb0",
+    "RNDIS": "usb0",
+}
+
+QMI_STATE_FILE = Path("/run/iriv-manager-qmi.json")
 
 
 def _run_cmd(cmd: list[str], timeout: int = 10) -> tuple[int, str, str]:
@@ -22,11 +41,12 @@ def _run_cmd(cmd: list[str], timeout: int = 10) -> tuple[int, str, str]:
 
 
 class NetworkManagerAdapter:
-    """Manages Raspberry Pi OS network interfaces (nmcli primary, ip/dhcpcd fallback) and mock mode."""
+    """Manages Raspberry Pi OS cellular/ethernet interfaces across QMI, MBIM, ECM, and RNDIS modes."""
 
     def __init__(self, mock: bool = False) -> None:
         self.mock = mock
         self._backend: str = "mock" if mock else ("nmcli" if shutil.which("nmcli") else "ip")
+        self._qmi_sessions: dict[str, dict[str, str]] = self._load_qmi_state()
         # Mock state
         self._mock_started = time.monotonic()
         self._mock_rx_bytes = 12_450_320
@@ -34,6 +54,7 @@ class NetworkManagerAdapter:
         self._mock_eth_connected = True
         self._mock_cellular_up = True
         self._mock_outage = False
+        self._mock_usb_mode = "ECM"
         self._mock_carrier_ip = "100.84.215.42"
         self._mock_carrier_gw = "100.84.215.1"
         self._mock_config: dict[str, Any] = {
@@ -54,6 +75,23 @@ class NetworkManagerAdapter:
     def backend_name(self) -> str:
         return self._backend
 
+    @staticmethod
+    def _load_qmi_state() -> dict[str, dict[str, str]]:
+        try:
+            if QMI_STATE_FILE.is_file():
+                data = json.loads(QMI_STATE_FILE.read_text(encoding="utf-8"))
+                if isinstance(data, dict):
+                    return data
+        except Exception:
+            pass
+        return {}
+
+    def _save_qmi_state(self) -> None:
+        try:
+            QMI_STATE_FILE.write_text(json.dumps(self._qmi_sessions), encoding="utf-8")
+        except Exception:
+            pass
+
     def set_mock_state(
         self,
         *,
@@ -61,6 +99,7 @@ class NetworkManagerAdapter:
         cellular_up: bool | None = None,
         outage: bool | None = None,
         eth_connected: bool | None = None,
+        usb_mode: str | None = None,
     ) -> None:
         if carrier_ip is not None:
             self._mock_carrier_ip = carrier_ip
@@ -73,6 +112,8 @@ class NetworkManagerAdapter:
             self._mock_outage = outage
         if eth_connected is not None:
             self._mock_eth_connected = eth_connected
+        if usb_mode is not None:
+            self._mock_usb_mode = usb_mode.upper()
 
     def sync_config(self, cfg: dict[str, Any]) -> None:
         self._mock_config = dict(cfg)
@@ -85,6 +126,188 @@ class NetworkManagerAdapter:
             return 400, 100
         return int(cfg.get("eth_metric", 100)), int(cfg.get("cellular_metric", 400))
 
+    # ── Cellular Interface & USB Mode Auto-Detection ──────────────────────
+    @staticmethod
+    def default_interface_for_mode(usb_mode: str | None) -> str:
+        return USB_MODE_DEFAULT_IFACE.get((usb_mode or "").upper(), "usb0")
+
+    def interface_exists(self, iface: str) -> bool:
+        if self.mock:
+            return True
+        return bool(iface) and Path(f"/sys/class/net/{iface}").exists()
+
+    def detect_cellular_device(
+        self,
+        preferred_iface: str | None = None,
+        usb_mode_hint: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Inspect Linux sysfs (or mock state) to locate the active cellular netdev & USB mode."""
+        if self.mock:
+            mode = (usb_mode_hint or self._mock_usb_mode or "ECM").upper()
+            default_iface = self.default_interface_for_mode(mode)
+            iface = preferred_iface or default_iface
+            # If mode explicitly changed to QMI/MBIM vs ECM/RNDIS, map standard default names
+            if mode in ("QMI", "MBIM") and iface == "usb0":
+                iface = "wwan0"
+            elif mode in ("ECM", "RNDIS") and iface == "wwan0":
+                iface = "usb0"
+            driver_map = {"QMI": "qmi_wwan", "MBIM": "cdc_mbim", "ECM": "cdc_ether", "RNDIS": "rndis_host"}
+            return {
+                "interface": iface,
+                "mode": mode,
+                "driver": driver_map.get(mode, "cdc_ether"),
+                "control_device": "/dev/cdc-wdm0" if mode in ("QMI", "MBIM") else None,
+            }
+
+        net_root = Path("/sys/class/net")
+        if not net_root.is_dir():
+            return None
+
+        candidates: list[dict[str, Any]] = []
+        fallback_candidates: list[dict[str, Any]] = []
+        hint = (usb_mode_hint or "").upper()
+
+        for entry in sorted(net_root.iterdir(), key=lambda p: p.name):
+            name = entry.name
+            if name == "lo":
+                continue
+
+            drv = ""
+            drv_link = entry / "device" / "driver"
+            try:
+                if drv_link.exists():
+                    drv = drv_link.resolve().name
+            except Exception:
+                drv = ""
+
+            mode = DRIVER_TO_USB_MODE.get(drv)
+            ctrl_dev: str | None = None
+            if mode in ("QMI", "MBIM"):
+                usbmisc = entry / "device" / "usbmisc"
+                if usbmisc.is_dir():
+                    wdms = sorted(p.name for p in usbmisc.iterdir() if p.name.startswith("cdc-wdm"))
+                    if wdms:
+                        ctrl_dev = f"/dev/{wdms[0]}"
+                if ctrl_dev is None and Path("/dev/cdc-wdm0").exists():
+                    ctrl_dev = "/dev/cdc-wdm0"
+
+            if mode:
+                candidates.append(
+                    {
+                        "interface": name,
+                        "mode": mode,
+                        "driver": drv,
+                        "control_device": ctrl_dev,
+                    }
+                )
+            elif name.startswith(("wwan", "usb", "ppp")):
+                inferred = (
+                    hint
+                    if (name.startswith("wwan") and hint in ("QMI", "MBIM"))
+                    or (name.startswith("usb") and hint in ("ECM", "RNDIS"))
+                    else ("QMI" if name.startswith("wwan") else "ECM")
+                )
+                fallback_candidates.append(
+                    {
+                        "interface": name,
+                        "mode": inferred,
+                        "driver": drv or "unknown",
+                        "control_device": "/dev/cdc-wdm0"
+                        if (inferred in ("QMI", "MBIM") and Path("/dev/cdc-wdm0").exists())
+                        else None,
+                    }
+                )
+
+        pool = candidates or fallback_candidates
+        if not pool:
+            return None
+
+        if preferred_iface:
+            for item in pool:
+                if item["interface"] == preferred_iface:
+                    return item
+        if hint:
+            for item in pool:
+                if item["mode"] == hint:
+                    return item
+        return pool[0]
+
+    # ── QMI / MBIM Output Parsers (unit-testable) ─────────────────────────
+    @staticmethod
+    def parse_qmi_start_network(text: str) -> tuple[str | None, str | None]:
+        handle = None
+        cid = None
+        m_h = re.search(r"Packet data handle:\s*'([^']+)'", text, re.IGNORECASE)
+        if m_h:
+            handle = m_h.group(1).strip()
+        m_c = re.search(r"\bCID:\s*'([^']+)'", text, re.IGNORECASE)
+        if m_c:
+            cid = m_c.group(1).strip()
+        return handle, cid
+
+    @staticmethod
+    def parse_qmi_current_settings(text: str) -> dict[str, Any]:
+        info: dict[str, Any] = {
+            "ipv4": "",
+            "prefix_length": 24,
+            "gateway": "",
+            "dns": [],
+            "mtu": None,
+        }
+        m_ip = re.search(r"IPv4 address:\s*([0-9.]+)", text, re.IGNORECASE)
+        if m_ip:
+            info["ipv4"] = m_ip.group(1).strip()
+
+        m_mask = re.search(r"IPv4 subnet mask:\s*([0-9.]+)", text, re.IGNORECASE)
+        if m_mask:
+            try:
+                info["prefix_length"] = ipaddress.IPv4Network(f"0.0.0.0/{m_mask.group(1).strip()}").prefixlen
+            except Exception:
+                info["prefix_length"] = 24
+
+        m_gw = re.search(r"IPv4 gateway address:\s*([0-9.]+)", text, re.IGNORECASE)
+        if m_gw:
+            info["gateway"] = m_gw.group(1).strip()
+
+        dns: list[str] = []
+        for pattern in (r"IPv4 primary DNS:\s*([0-9.]+)", r"IPv4 secondary DNS:\s*([0-9.]+)"):
+            m_dns = re.search(pattern, text, re.IGNORECASE)
+            if m_dns and m_dns.group(1).strip() not in dns:
+                dns.append(m_dns.group(1).strip())
+        info["dns"] = dns
+
+        m_mtu = re.search(r"\bMTU:\s*(\d+)", text, re.IGNORECASE)
+        if m_mtu:
+            info["mtu"] = int(m_mtu.group(1))
+        return info
+
+    @staticmethod
+    def parse_mbim_ip_config(text: str) -> dict[str, Any]:
+        info: dict[str, Any] = {
+            "ipv4": "",
+            "prefix_length": 24,
+            "gateway": "",
+            "dns": [],
+            "mtu": None,
+        }
+        m_ip = re.search(r"IP\s*\[\d+\]:\s*'([0-9.]+)/(\d+)'", text, re.IGNORECASE)
+        if m_ip:
+            info["ipv4"] = m_ip.group(1).strip()
+            info["prefix_length"] = int(m_ip.group(2))
+
+        m_gw = re.search(r"Gateway:\s*'([0-9.]+)'", text, re.IGNORECASE)
+        if m_gw:
+            info["gateway"] = m_gw.group(1).strip()
+
+        dns = re.findall(r"DNS\s*\[\d+\]:\s*'([0-9.]+)'", text, re.IGNORECASE)
+        info["dns"] = list(dict.fromkeys(dns))
+
+        m_mtu = re.search(r"MTU:\s*'?(\d+)'?", text, re.IGNORECASE)
+        if m_mtu:
+            info["mtu"] = int(m_mtu.group(1))
+        return info
+
+    # ── Interface & Route Queries ─────────────────────────────────────────
     async def get_interfaces(self, cfg: dict[str, Any]) -> list[dict[str, Any]]:
         if self.mock:
             return self._get_mock_interfaces(cfg)
@@ -97,7 +320,7 @@ class NetworkManagerAdapter:
             self._mock_tx_bytes += int(480 + (elapsed % 7) * 140)
 
         eth_metric, cell_metric = self._effective_metrics(cfg)
-        cell_iface = cfg.get("cellular_interface", "usb0")
+        cell_iface = cfg.get("cellular_interface", self.default_interface_for_mode(self._mock_usb_mode))
         eth_iface = cfg.get("eth_interface", "eth0")
 
         if cfg.get("ip_mode") == "static" and cfg.get("static_ip"):
@@ -163,8 +386,11 @@ class NetworkManagerAdapter:
             if r.get("dst") == "default" and r.get("dev"):
                 route_by_dev[r["dev"]] = r
 
+        detected = self.detect_cellular_device(preferred_iface=cfg.get("cellular_interface"))
+        detected_cell_name = detected["interface"] if detected else ""
         cell_name = cfg.get("cellular_interface", "usb0")
         eth_name = cfg.get("eth_interface", "eth0")
+
         results: list[dict[str, Any]] = []
         for item in raw_ifaces:
             name = item.get("ifname", "")
@@ -179,19 +405,25 @@ class NetworkManagerAdapter:
                     break
 
             role = "other"
-            if name == cell_name or name.startswith(("usb", "wwan", "ppp")):
+            if name in (cell_name, detected_cell_name) or name.startswith(("usb", "wwan", "ppp")):
                 role = "cellular"
             elif name == eth_name or name.startswith(("eth", "en")):
                 role = "ethernet"
             elif name.startswith("wlan"):
                 role = "wifi"
 
+            # Raw-IP wwan interfaces often report operstate UNKNOWN when UP with an IP
+            operstate = item.get("operstate", "UNKNOWN")
+            flags = item.get("flags", [])
+            if operstate == "UNKNOWN" and "UP" in flags and ipv4:
+                operstate = "UP"
+
             route = route_by_dev.get(name, {})
             results.append(
                 {
                     "name": name,
                     "role": role,
-                    "state": item.get("operstate", "UNKNOWN"),
+                    "state": operstate,
                     "ipv4": ipv4,
                     "prefix_length": prefix,
                     "gateway": route.get("gateway", ""),
@@ -262,7 +494,7 @@ class NetworkManagerAdapter:
                     {
                         "dst": "default",
                         "gateway": gw,
-                        "dev": cfg.get("cellular_interface", "usb0"),
+                        "dev": cfg.get("cellular_interface", self.default_interface_for_mode(self._mock_usb_mode)),
                         "metric": cell_metric,
                         "protocol": cfg.get("ip_mode", "dhcp"),
                     }
@@ -271,23 +503,62 @@ class NetworkManagerAdapter:
             return routes
         return await asyncio.to_thread(self._get_linux_routes_sync)
 
-    async def apply_network_config(self, cfg: dict[str, Any]) -> dict[str, Any]:
-        """Apply cellular IPv4 (DHCP/Static), DNS, and failover routing metrics."""
+    # ── Multi-Mode Cellular Data Connection & Network Apply ───────────────
+    async def apply_network_config(
+        self,
+        cfg: dict[str, Any],
+        *,
+        profile: dict[str, Any] | None = None,
+        usb_mode_hint: str | None = None,
+        force_reconnect: bool = False,
+    ) -> dict[str, Any]:
+        """Apply cellular IPv4 (DHCP/Static), DNS, and failover routing across QMI/MBIM/ECM/RNDIS."""
         self._mock_config = dict(cfg)
         eth_metric, cell_metric = self._effective_metrics(cfg)
 
         if self.mock:
             self._mock_cellular_up = True
+            mode = (usb_mode_hint or self._mock_usb_mode or "ECM").upper()
             return {
                 "ok": True,
                 "backend": "mock",
+                "mode": mode,
+                "interface": cfg["cellular_interface"],
                 "message": (
-                    f"[MOCK] Applied {cfg['ip_mode'].upper()} on {cfg['cellular_interface']} "
+                    f"[MOCK] Applied {cfg['ip_mode'].upper()} on {cfg['cellular_interface']} ({mode}) "
                     f"(routing={cfg['routing_mode']}, eth_metric={eth_metric}, cell_metric={cell_metric})"
                 ),
             }
 
-        return await asyncio.to_thread(self._apply_linux_network_sync, cfg, eth_metric, cell_metric)
+        return await asyncio.to_thread(
+            self._apply_linux_network_sync,
+            cfg,
+            eth_metric,
+            cell_metric,
+            profile,
+            usb_mode_hint,
+            force_reconnect,
+        )
+
+    async def disconnect_cellular(self, usb_mode_hint: str | None = None) -> dict[str, Any]:
+        """Cleanly tear down an active QMI/MBIM data session (e.g. before switching USB modes)."""
+        if self.mock:
+            return {"ok": True, "message": "[MOCK] Disconnected cellular session"}
+
+        def _disc_sync() -> dict[str, Any]:
+            det = self.detect_cellular_device(usb_mode_hint=usb_mode_hint)
+            if not det:
+                return {"ok": True, "message": "No cellular interface present"}
+            ctrl = det.get("control_device")
+            if det["mode"] == "QMI" and ctrl and shutil.which("qmicli"):
+                self._stop_qmi_session_sync(ctrl)
+                return {"ok": True, "message": f"Stopped QMI session on {ctrl}"}
+            if det["mode"] == "MBIM" and ctrl and shutil.which("mbimcli"):
+                _run_cmd(["mbimcli", "-d", ctrl, "--disconnect"], timeout=15)
+                return {"ok": True, "message": f"Stopped MBIM session on {ctrl}"}
+            return {"ok": True, "message": f"No explicit teardown needed for {det['mode']}"}
+
+        return await asyncio.to_thread(_disc_sync)
 
     def _find_nm_connection(self, iface: str) -> str | None:
         rc, out, _ = _run_cmd(["nmcli", "-t", "-f", "NAME,DEVICE", "connection", "show"])
@@ -299,16 +570,402 @@ class NetworkManagerAdapter:
                 return parts[0].strip()
         return None
 
+    def _sync_eth_metric_sync(self, eth_iface: str, eth_metric: int) -> None:
+        """Update Ethernet route metric only when it actually differs, avoiding SSH flaps."""
+        if not eth_iface or not self.interface_exists(eth_iface):
+            return
+        routes = self._get_linux_routes_sync()
+        for r in routes:
+            if r.get("dst") == "default" and r.get("dev") == eth_iface:
+                if int(r.get("metric", 0)) == int(eth_metric):
+                    return
+                break
+
+        if self._backend == "nmcli":
+            eth_conn = self._find_nm_connection(eth_iface)
+            if eth_conn:
+                _run_cmd(["nmcli", "connection", "modify", eth_conn, "ipv4.route-metric", str(eth_metric)])
+                _run_cmd(["nmcli", "connection", "up", eth_conn], timeout=15)
+
+    def _run_qmicli(self, ctrl_dev: str, args: list[str], timeout: int = 20) -> tuple[int, str, str]:
+        # Run directly on /dev/cdc-wdm* (without -p / qmi-proxy) because qmi-proxy
+        # automatically releases WDS Client IDs when the qmicli process exits, which
+        # would immediately tear down the cellular data session.
+        return _run_cmd(["qmicli", "-d", ctrl_dev, *args], timeout=timeout)
+
+    def _stop_qmi_session_sync(self, ctrl_dev: str) -> None:
+        sess = self._qmi_sessions.get(ctrl_dev)
+        if sess and sess.get("handle") and sess.get("cid"):
+            self._run_qmicli(
+                ctrl_dev,
+                [f"--wds-stop-network={sess['handle']}", f"--client-cid={sess['cid']}"],
+                timeout=15,
+            )
+            self._qmi_sessions.pop(ctrl_dev, None)
+            self._save_qmi_state()
+
+    def _apply_ipv4_route_sync(
+        self,
+        iface: str,
+        ipv4: str,
+        prefix: int,
+        gateway: str,
+        cell_metric: int,
+        mtu: int | None = None,
+    ) -> tuple[bool, str]:
+        if mtu and 576 <= mtu <= 9000:
+            _run_cmd(["ip", "link", "set", "dev", iface, "mtu", str(mtu)])
+        _run_cmd(["ip", "link", "set", "dev", iface, "up"])
+        _run_cmd(["ip", "-4", "addr", "flush", "dev", iface])
+
+        rc_addr, _, err_addr = _run_cmd(["ip", "addr", "replace", f"{ipv4}/{prefix}", "dev", iface])
+        if rc_addr != 0:
+            return False, f"ip addr replace failed on {iface}: {err_addr}"
+
+        if gateway:
+            try:
+                net = ipaddress.IPv4Interface(f"{ipv4}/{prefix}").network
+                if ipaddress.IPv4Address(gateway) not in net:
+                    _run_cmd(["ip", "route", "replace", f"{gateway}/32", "dev", iface])
+            except Exception:
+                pass
+            rc_rt, _, err_rt = _run_cmd(
+                ["ip", "route", "replace", "default", "via", gateway, "dev", iface, "metric", str(cell_metric)]
+            )
+        else:
+            rc_rt, _, err_rt = _run_cmd(
+                ["ip", "route", "replace", "default", "dev", iface, "metric", str(cell_metric)]
+            )
+        if rc_rt != 0:
+            return False, f"ip route replace failed on {iface}: {err_rt}"
+        return True, "OK"
+
+    def _connect_qmi_sync(
+        self,
+        iface: str,
+        ctrl_dev: str,
+        cfg: dict[str, Any],
+        eth_metric: int,
+        cell_metric: int,
+        profile: dict[str, Any] | None,
+        force_reconnect: bool = False,
+    ) -> dict[str, Any]:
+        if not shutil.which("qmicli"):
+            return {
+                "ok": False,
+                "backend": "qmicli",
+                "mode": "QMI",
+                "interface": iface,
+                "message": "qmicli is not installed (install libqmi-utils to use QMI mode)",
+            }
+
+        # 1. Enable raw_ip framing required by Quectel/SIMCom QMI modems
+        raw_ip_path = Path(f"/sys/class/net/{iface}/qmi/raw_ip")
+        if raw_ip_path.exists():
+            try:
+                current_raw = raw_ip_path.read_text(encoding="utf-8").strip().upper()
+            except Exception:
+                current_raw = ""
+            if current_raw != "Y":
+                _run_cmd(["ip", "link", "set", "dev", iface, "down"])
+                try:
+                    raw_ip_path.write_text("Y\n", encoding="utf-8")
+                except Exception as exc:
+                    return {
+                        "ok": False,
+                        "backend": "qmicli",
+                        "mode": "QMI",
+                        "interface": iface,
+                        "message": f"Failed to enable raw_ip on {iface}: {exc}",
+                    }
+        _run_cmd(["ip", "link", "set", "dev", iface, "up"])
+
+        # 2. Check existing packet service status
+        rc_st, out_st, _ = self._run_qmicli(ctrl_dev, ["--wds-get-packet-service-status"], timeout=10)
+        already_connected = rc_st == 0 and "'connected'" in out_st.lower()
+
+        if force_reconnect and already_connected:
+            self._stop_qmi_session_sync(ctrl_dev)
+            rc_st, out_st, _ = self._run_qmicli(ctrl_dev, ["--wds-get-packet-service-status"], timeout=10)
+            already_connected = rc_st == 0 and "'connected'" in out_st.lower()
+
+        # 3. Start QMI network session if disconnected
+        if not already_connected:
+            apn = ((profile or {}).get("apn") or "internet").strip()
+            pdp_type = ((profile or {}).get("pdp_type") or "IP").upper()
+            ip_type = "6" if pdp_type == "IPV6" else "4"
+            auth_type = ((profile or {}).get("auth_type") or "NONE").upper()
+            username = ((profile or {}).get("username") or "").strip()
+            password = (profile or {}).get("password") or ""
+
+            params = [f"apn='{apn}'", f"ip-type={ip_type}"]
+            if auth_type in ("PAP", "CHAP") and username:
+                params.append(f"auth='{auth_type.lower()}'")
+                params.append(f"username='{username}'")
+                if password:
+                    params.append(f"password='{password}'")
+
+            rc_start, out_start, err_start = self._run_qmicli(
+                ctrl_dev,
+                [f"--wds-start-network={','.join(params)}", "--client-no-release-cid"],
+                timeout=25,
+            )
+            if rc_start != 0 and "noeffect" not in (out_start + err_start).lower():
+                return {
+                    "ok": False,
+                    "backend": "qmicli",
+                    "mode": "QMI",
+                    "interface": iface,
+                    "message": f"QMI start-network failed on {ctrl_dev}: {err_start or out_start}",
+                }
+            handle, cid = self.parse_qmi_start_network(out_start)
+            if handle and cid:
+                self._qmi_sessions[ctrl_dev] = {"handle": handle, "cid": cid, "iface": iface}
+                self._save_qmi_state()
+
+        # 4. Query assigned IPv4 / mask / gateway / DNS / MTU from modem
+        sess = self._qmi_sessions.get(ctrl_dev)
+        if sess and sess.get("cid"):
+            rc_cfg, out_cfg, err_cfg = self._run_qmicli(
+                ctrl_dev,
+                ["--wds-get-current-settings", f"--client-cid={sess['cid']}", "--client-no-release-cid"],
+                timeout=15,
+            )
+            if rc_cfg != 0:
+                rc_cfg, out_cfg, err_cfg = self._run_qmicli(ctrl_dev, ["--wds-get-current-settings"], timeout=15)
+        else:
+            rc_cfg, out_cfg, err_cfg = self._run_qmicli(ctrl_dev, ["--wds-get-current-settings"], timeout=15)
+        if rc_cfg != 0:
+            return {
+                "ok": False,
+                "backend": "qmicli",
+                "mode": "QMI",
+                "interface": iface,
+                "message": f"QMI get-current-settings failed on {ctrl_dev}: {err_cfg or out_cfg}",
+            }
+        qmi_net = self.parse_qmi_current_settings(out_cfg)
+
+        if cfg.get("ip_mode") == "static" and cfg.get("static_ip"):
+            ip_addr = cfg["static_ip"]
+            prefix = int(cfg.get("prefix_length", 24))
+            gateway = cfg.get("gateway") or qmi_net["gateway"]
+        else:
+            ip_addr = qmi_net["ipv4"]
+            prefix = int(qmi_net["prefix_length"])
+            gateway = qmi_net["gateway"]
+
+        if not ip_addr:
+            return {
+                "ok": False,
+                "backend": "qmicli",
+                "mode": "QMI",
+                "interface": iface,
+                "message": f"QMI connected on {ctrl_dev}, but no IPv4 address was returned",
+            }
+
+        ok_ip, msg_ip = self._apply_ipv4_route_sync(
+            iface=iface,
+            ipv4=ip_addr,
+            prefix=prefix,
+            gateway=gateway,
+            cell_metric=cell_metric,
+            mtu=qmi_net.get("mtu"),
+        )
+        if not ok_ip:
+            return {
+                "ok": False,
+                "backend": "qmicli",
+                "mode": "QMI",
+                "interface": iface,
+                "message": msg_ip,
+            }
+
+        self._sync_eth_metric_sync(cfg.get("eth_interface", "eth0"), eth_metric)
+        return {
+            "ok": True,
+            "backend": "qmicli",
+            "mode": "QMI",
+            "interface": iface,
+            "ipv4": ip_addr,
+            "prefix_length": prefix,
+            "gateway": gateway,
+            "dns": qmi_net.get("dns", []),
+            "message": f"Connected QMI on {iface} ({ip_addr}/{prefix}, gw={gateway or 'none'}, metric={cell_metric})",
+        }
+
+    def _connect_mbim_sync(
+        self,
+        iface: str,
+        ctrl_dev: str,
+        cfg: dict[str, Any],
+        eth_metric: int,
+        cell_metric: int,
+        profile: dict[str, Any] | None,
+        force_reconnect: bool = False,
+    ) -> dict[str, Any]:
+        if not shutil.which("mbimcli"):
+            return {
+                "ok": False,
+                "backend": "mbimcli",
+                "mode": "MBIM",
+                "interface": iface,
+                "message": "mbimcli is not installed (install libmbim-utils to use MBIM mode)",
+            }
+
+        if force_reconnect:
+            _run_cmd(["mbimcli", "-d", ctrl_dev, "--disconnect"], timeout=15)
+
+        apn = ((profile or {}).get("apn") or "internet").strip()
+        auth_type = ((profile or {}).get("auth_type") or "NONE").upper()
+        username = ((profile or {}).get("username") or "").strip()
+        password = (profile or {}).get("password") or ""
+        parts = [f"apn={apn}", "ip-type=ipv4"]
+        if auth_type in ("PAP", "CHAP") and username:
+            parts.append(f"auth={auth_type}")
+            parts.append(f"username={username}")
+            if password:
+                parts.append(f"password={password}")
+
+        rc_conn, out_conn, err_conn = _run_cmd(
+            ["mbimcli", "-d", ctrl_dev, f"--connect={','.join(parts)}", "--no-close"],
+            timeout=25,
+        )
+        if rc_conn != 0 and "already" not in (out_conn + err_conn).lower():
+            return {
+                "ok": False,
+                "backend": "mbimcli",
+                "mode": "MBIM",
+                "interface": iface,
+                "message": f"MBIM connect failed on {ctrl_dev}: {err_conn or out_conn}",
+            }
+
+        rc_ip, out_ip, err_ip = _run_cmd(
+            ["mbimcli", "-d", ctrl_dev, "--query-ip-configuration", "--no-open=1", "--no-close"],
+            timeout=15,
+        )
+        if rc_ip != 0:
+            rc_ip, out_ip, err_ip = _run_cmd(
+                ["mbimcli", "-d", ctrl_dev, "--query-ip-configuration"],
+                timeout=15,
+            )
+        if rc_ip != 0:
+            return {
+                "ok": False,
+                "backend": "mbimcli",
+                "mode": "MBIM",
+                "interface": iface,
+                "message": f"MBIM query-ip-configuration failed: {err_ip or out_ip}",
+            }
+
+        mbim_net = self.parse_mbim_ip_config(out_ip)
+        if cfg.get("ip_mode") == "static" and cfg.get("static_ip"):
+            ip_addr = cfg["static_ip"]
+            prefix = int(cfg.get("prefix_length", 24))
+            gateway = cfg.get("gateway") or mbim_net["gateway"]
+        else:
+            ip_addr = mbim_net["ipv4"]
+            prefix = int(mbim_net["prefix_length"])
+            gateway = mbim_net["gateway"]
+
+        if not ip_addr:
+            return {
+                "ok": False,
+                "backend": "mbimcli",
+                "mode": "MBIM",
+                "interface": iface,
+                "message": f"MBIM connected on {ctrl_dev}, but no IPv4 address was returned",
+            }
+
+        ok_ip, msg_ip = self._apply_ipv4_route_sync(
+            iface=iface,
+            ipv4=ip_addr,
+            prefix=prefix,
+            gateway=gateway,
+            cell_metric=cell_metric,
+            mtu=mbim_net.get("mtu"),
+        )
+        if not ok_ip:
+            return {
+                "ok": False,
+                "backend": "mbimcli",
+                "mode": "MBIM",
+                "interface": iface,
+                "message": msg_ip,
+            }
+
+        self._sync_eth_metric_sync(cfg.get("eth_interface", "eth0"), eth_metric)
+        return {
+            "ok": True,
+            "backend": "mbimcli",
+            "mode": "MBIM",
+            "interface": iface,
+            "ipv4": ip_addr,
+            "prefix_length": prefix,
+            "gateway": gateway,
+            "dns": mbim_net.get("dns", []),
+            "message": f"Connected MBIM on {iface} ({ip_addr}/{prefix}, gw={gateway or 'none'}, metric={cell_metric})",
+        }
+
     def _apply_linux_network_sync(
         self,
         cfg: dict[str, Any],
         eth_metric: int,
         cell_metric: int,
+        profile: dict[str, Any] | None = None,
+        usb_mode_hint: str | None = None,
+        force_reconnect: bool = False,
     ) -> dict[str, Any]:
-        cell_iface = cfg["cellular_interface"]
         eth_iface = cfg.get("eth_interface", "eth0")
         dns_servers = [d for d in (cfg.get("dns_primary"), cfg.get("dns_secondary")) if d]
 
+        detected = self.detect_cellular_device(
+            preferred_iface=cfg.get("cellular_interface"),
+            usb_mode_hint=usb_mode_hint,
+        )
+        cell_iface = cfg.get("cellular_interface", "usb0")
+        mode = (usb_mode_hint or "ECM").upper()
+        ctrl_dev: str | None = None
+
+        if detected:
+            # Always use the real detected device if configured interface doesn't exist
+            if not self.interface_exists(cell_iface) or detected["interface"] == cell_iface:
+                cell_iface = detected["interface"]
+                mode = detected["mode"]
+                ctrl_dev = detected.get("control_device")
+
+        if not self.interface_exists(cell_iface):
+            return {
+                "ok": False,
+                "backend": self._backend,
+                "mode": mode,
+                "interface": cell_iface,
+                "message": f"Cellular interface '{cell_iface}' not found on host",
+            }
+
+        # Dispatch QMI / MBIM directly to their native WWAN managers
+        if mode == "QMI" and ctrl_dev:
+            return self._connect_qmi_sync(
+                iface=cell_iface,
+                ctrl_dev=ctrl_dev,
+                cfg=cfg,
+                eth_metric=eth_metric,
+                cell_metric=cell_metric,
+                profile=profile,
+                force_reconnect=force_reconnect,
+            )
+
+        if mode == "MBIM" and ctrl_dev:
+            return self._connect_mbim_sync(
+                iface=cell_iface,
+                ctrl_dev=ctrl_dev,
+                cfg=cfg,
+                eth_metric=eth_metric,
+                cell_metric=cell_metric,
+                profile=profile,
+                force_reconnect=force_reconnect,
+            )
+
+        # ECM / RNDIS Ethernet-style cellular interface via NetworkManager (nmcli) or iproute2
         if self._backend == "nmcli":
             conn = self._find_nm_connection(cell_iface)
             if not conn:
@@ -332,22 +989,21 @@ class NetworkManagerAdapter:
 
             rc, _, err = _run_cmd(cmd)
             if rc != 0:
-                return {"ok": False, "backend": "nmcli", "message": f"nmcli modify failed: {err}"}
+                return {"ok": False, "backend": "nmcli", "mode": mode, "interface": cell_iface, "message": f"nmcli modify failed: {err}"}
 
+            if force_reconnect:
+                _run_cmd(["nmcli", "connection", "down", conn], timeout=10)
             rc_up, _, err_up = _run_cmd(["nmcli", "connection", "up", conn], timeout=15)
             if rc_up != 0:
-                return {"ok": False, "backend": "nmcli", "message": f"nmcli up failed: {err_up}"}
+                return {"ok": False, "backend": "nmcli", "mode": mode, "interface": cell_iface, "message": f"nmcli up failed: {err_up}"}
 
-            # Update Ethernet metric if Ethernet connection exists
-            eth_conn = self._find_nm_connection(eth_iface)
-            if eth_conn:
-                _run_cmd(["nmcli", "connection", "modify", eth_conn, "ipv4.route-metric", str(eth_metric)])
-                _run_cmd(["nmcli", "connection", "up", eth_conn], timeout=15)
-
+            self._sync_eth_metric_sync(eth_iface, eth_metric)
             return {
                 "ok": True,
                 "backend": "nmcli",
-                "message": f"Applied {cfg['ip_mode'].upper()} on {cell_iface} and updated route metrics via NetworkManager",
+                "mode": mode,
+                "interface": cell_iface,
+                "message": f"Applied {cfg['ip_mode'].upper()} on {cell_iface} ({mode}) and updated route metrics via NetworkManager",
             }
 
         # Fallback using iproute2
@@ -356,7 +1012,7 @@ class NetworkManagerAdapter:
             _run_cmd(["ip", "addr", "flush", "dev", cell_iface])
             rc, _, err = _run_cmd(["ip", "addr", "add", f"{cfg['static_ip']}/{cfg.get('prefix_length', 24)}", "dev", cell_iface])
             if rc != 0:
-                return {"ok": False, "backend": "ip", "message": f"ip addr add failed: {err}"}
+                return {"ok": False, "backend": "ip", "mode": mode, "interface": cell_iface, "message": f"ip addr add failed: {err}"}
             if cfg.get("gateway"):
                 _run_cmd(
                     [
@@ -380,11 +1036,19 @@ class NetworkManagerAdapter:
         return {
             "ok": True,
             "backend": "ip",
-            "message": f"Applied {cfg['ip_mode'].upper()} on {cell_iface} via iproute2",
+            "mode": mode,
+            "interface": cell_iface,
+            "message": f"Applied {cfg['ip_mode'].upper()} on {cell_iface} ({mode}) via iproute2",
         }
 
-    async def bounce_interface(self, iface: str) -> dict[str, Any]:
-        """Bring cellular Linux interface down and back up (Watchdog Level 1 recovery)."""
+    async def bounce_interface(
+        self,
+        iface: str,
+        *,
+        cfg: dict[str, Any] | None = None,
+        profile: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Bring cellular Linux interface down and back up (Watchdog Level 1 recovery, mode-aware)."""
         if self.mock:
             self._mock_cellular_up = False
             await asyncio.sleep(0.15)
@@ -392,6 +1056,20 @@ class NetworkManagerAdapter:
             return {"ok": True, "message": f"[MOCK] Bounced interface {iface}"}
 
         def _bounce_sync() -> dict[str, Any]:
+            det = self.detect_cellular_device(preferred_iface=iface)
+            if det and det["mode"] in ("QMI", "MBIM") and det.get("control_device"):
+                eff_cfg = dict(cfg or self._mock_config)
+                eff_cfg["cellular_interface"] = det["interface"]
+                eth_metric, cell_metric = self._effective_metrics(eff_cfg)
+                return self._apply_linux_network_sync(
+                    eff_cfg,
+                    eth_metric,
+                    cell_metric,
+                    profile=profile,
+                    usb_mode_hint=det["mode"],
+                    force_reconnect=True,
+                )
+
             if self._backend == "nmcli":
                 conn = self._find_nm_connection(iface)
                 if conn:

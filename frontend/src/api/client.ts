@@ -2,6 +2,7 @@ export interface UserInfo {
   username: string;
   must_change_password: boolean;
   mode: "hardware" | "mock";
+  role: "admin" | "support";
 }
 
 export interface ApnProfile {
@@ -157,6 +158,7 @@ export interface FullStatus {
   interfaces: NetworkInterface[];
   routes: RouteEntry[];
   routing_mode: string;
+  soft_reboot_cooldown_remaining?: number;
   watchdog: WatchdogStatus;
   recent_logs: EventLog[];
 }
@@ -218,7 +220,38 @@ export interface ModuleOverviewItem {
     modem_model?: string;
     watchdog_enabled?: boolean;
     watchdog_action?: string;
+    tunnel_state?: string;
+    tunnel_mode?: string | null;
+    public_url?: string;
+    remaining_seconds?: number;
+    cloudflared_installed?: boolean;
+    active_terminals?: number;
   };
+}
+
+export interface RemoteStatus {
+  state: "stopped" | "starting" | "running" | "error";
+  mode: "quick" | "named" | null;
+  app_mode: "hardware" | "mock";
+  public_url: string;
+  started_at: string | null;
+  expires_at: string | null;
+  remaining_seconds: number;
+  duration_minutes: number;
+  support_access_enabled: boolean;
+  support_username: string;
+  support_passcode: string;
+  cloudflared_installed: boolean;
+  cloudflared_path: string;
+  cloudflared_version: string;
+  has_named_token: boolean;
+  named_hostname_hint: string;
+  default_duration_minutes: number;
+  default_enable_support_passcode: boolean;
+  error: string;
+  logs: string[];
+  active_terminals: number;
+  hostname: string;
 }
 
 export interface SystemOverview {
@@ -315,7 +348,10 @@ export const api = {
   connectActive: () =>
     request<{ ok: boolean; message: string }>("/api/cellular/connect", { method: "POST" }),
   softReboot: () =>
-    request<{ ok: boolean; message: string }>("/api/cellular/reboot", { method: "POST" }),
+    request<{ ok: boolean; message: string; data?: { cooldown_remaining?: number } }>(
+      "/api/cellular/reboot",
+      { method: "POST" }
+    ),
   hardResetGpio: () =>
     request<{ ok: boolean; message: string }>("/api/cellular/hard-reset", { method: "POST" }),
 
@@ -427,5 +463,40 @@ export const api = {
     request<{ enabled: boolean; state: SimulatorState }>("/api/cellular/simulator", {
       method: "POST",
       body: JSON.stringify(payload),
+    }),
+
+  // Remote Support (Cloudflare Tunnel & Web Terminal)
+  getRemoteStatus: () => request<RemoteStatus>("/api/remote/status"),
+  startTunnel: (payload: {
+    mode: "quick" | "named";
+    duration_minutes: number;
+    enable_support_passcode: boolean;
+  }) =>
+    request<RemoteStatus>("/api/remote/tunnel/start", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  stopTunnel: () =>
+    request<RemoteStatus>("/api/remote/tunnel/stop", {
+      method: "POST",
+    }),
+  extendTunnel: (extra_minutes = 30) =>
+    request<RemoteStatus>("/api/remote/tunnel/extend", {
+      method: "POST",
+      body: JSON.stringify({ extra_minutes }),
+    }),
+  updateRemoteConfig: (payload: {
+    default_duration_minutes?: number;
+    default_enable_support_passcode?: boolean;
+    named_tunnel_token?: string;
+    named_hostname_hint?: string;
+  }) =>
+    request<{ ok: boolean; message: string }>("/api/remote/config", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  clearNamedToken: () =>
+    request<{ ok: boolean; message: string }>("/api/remote/config/token", {
+      method: "DELETE",
     }),
 };

@@ -26,6 +26,10 @@ async def login(
     container: AppContainer = Depends(get_container),
 ) -> UserInfo:
     client_ip = request.client.host if request.client else "unknown"
+    if client_ip in ("127.0.0.1", "::1"):
+        cf_ip = request.headers.get("cf-connecting-ip")
+        if cf_ip:
+            client_ip = cf_ip.strip()
     blocked, retry_after = container.rate_limiter.is_blocked(client_ip)
     if blocked:
         raise HTTPException(
@@ -33,7 +37,45 @@ async def login(
             detail=f"Too many failed login attempts. Try again in {retry_after}s.",
         )
 
-    user = container.db.get_user(body.username.strip())
+    username_input = body.username.strip()
+
+    # Check temporary Remote Support credentials ("support" + active session passcode)
+    if username_input.lower() == "support":
+        sid = container.tunnel.verify_support_credentials(body.password)
+        if sid is None:
+            container.rate_limiter.record_failure(client_ip)
+            container.db.add_log("WARN", "AUTH", f"Failed remote support login attempt from {client_ip}")
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid or inactive support passcode",
+            )
+        container.rate_limiter.reset(client_ip)
+        secret = container.db.get_setting("jwt_secret")
+        token = create_access_token(
+            username="support",
+            secret_key=secret,
+            ttl_hours=max(1, container.config.session_ttl_hours),
+            role="support",
+            support_session_id=sid,
+        )
+        response.set_cookie(
+            key=COOKIE_NAME,
+            value=token,
+            httponly=True,
+            samesite="lax",
+            secure=container.config.cookie_secure,
+            max_age=container.config.session_ttl_hours * 3600,
+            path="/",
+        )
+        container.db.add_log("INFO", "AUTH", f"Remote Support technician signed in from {client_ip}")
+        return UserInfo(
+            username="support",
+            must_change_password=False,
+            mode="mock" if container.config.mode == "mock" else "hardware",
+            role="support",
+        )
+
+    user = container.db.get_user(username_input)
     if user is None or not verify_password(body.password, user["password_hash"]):
         container.rate_limiter.record_failure(client_ip)
         container.db.add_log("WARN", "AUTH", f"Failed login attempt for '{body.username}' from {client_ip}")
@@ -48,6 +90,7 @@ async def login(
         username=user["username"],
         secret_key=secret,
         ttl_hours=container.config.session_ttl_hours,
+        role="admin",
     )
     response.set_cookie(
         key=COOKIE_NAME,
@@ -63,6 +106,7 @@ async def login(
         username=user["username"],
         must_change_password=bool(user["must_change_password"]),
         mode="mock" if container.config.mode == "mock" else "hardware",
+        role="admin",
     )
 
 
@@ -73,7 +117,7 @@ async def logout(
     container: AppContainer = Depends(get_container),
 ) -> GenericActionResponse:
     response.delete_cookie(key=COOKIE_NAME, path="/")
-    container.db.add_log("INFO", "AUTH", f"Admin '{user['username']}' signed out")
+    container.db.add_log("INFO", "AUTH", f"User '{user['username']}' signed out")
     return GenericActionResponse(ok=True, message="Signed out")
 
 
@@ -84,8 +128,9 @@ async def me(
 ) -> UserInfo:
     return UserInfo(
         username=user["username"],
-        must_change_password=bool(user["must_change_password"]),
+        must_change_password=bool(user.get("must_change_password", False)),
         mode="mock" if container.config.mode == "mock" else "hardware",
+        role="support" if user.get("role") == "support" else "admin",
     )
 
 
@@ -95,6 +140,11 @@ async def change_password(
     user: dict[str, Any] = Depends(get_current_user),
     container: AppContainer = Depends(get_container),
 ) -> GenericActionResponse:
+    if user.get("role", "admin") != "admin":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Temporary support accounts cannot change the administrator password",
+        )
     if not verify_password(body.current_password, user["password_hash"]):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,

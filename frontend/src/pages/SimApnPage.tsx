@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
   Plus,
   CheckCircle2,
@@ -16,6 +16,11 @@ import {
   type ApplyStepResult,
   type FullStatus,
 } from "../api/client";
+import { SimSoftResetButton } from "../components/SimSoftResetButton";
+import {
+  DEFAULT_SOFT_REBOOT_COOLDOWN_SEC,
+  useSoftRebootCooldown,
+} from "../hooks/useSoftRebootCooldown";
 import { useI18n } from "../i18n";
 
 type ProfileFormState = Omit<
@@ -54,12 +59,16 @@ export const SimApnPage: React.FC<{
   const [oldPin, setOldPin] = useState("");
   const [newPin, setNewPin] = useState("");
   const [pinBusy, setPinBusy] = useState(false);
+  const [rebootBusy, setRebootBusy] = useState(false);
+  const { cooldown: rebootCooldown, startCooldown, syncFromServer } = useSoftRebootCooldown();
+  const prevCooldownRef = useRef(0);
 
   const loadData = useCallback(async () => {
     try {
       const [profs, st] = await Promise.all([api.listProfiles(), api.getStatus()]);
       setProfiles(profs);
       setStatus(st);
+      syncFromServer(st.soft_reboot_cooldown_remaining);
       setSelectedId((prev) => {
         if (prev === "new" && profs.length > 0) {
           const active = profs.find((p) => p.is_active) || profs[0];
@@ -82,11 +91,44 @@ export const SimApnPage: React.FC<{
     } catch (e) {
       notify("error", e instanceof Error ? e.message : "Failed to load profiles");
     }
-  }, [notify]);
+  }, [notify, syncFromServer]);
 
   useEffect(() => {
     loadData();
   }, [loadData]);
+
+  // Automatically refresh SIM status while a modem soft-reboot is in progress
+  const isRebooting = rebootCooldown > 0;
+  useEffect(() => {
+    if (isRebooting) {
+      prevCooldownRef.current = 1;
+      const timer = window.setInterval(loadData, 3500);
+      return () => window.clearInterval(timer);
+    }
+    if (prevCooldownRef.current > 0) {
+      prevCooldownRef.current = 0;
+      loadData();
+    }
+  }, [isRebooting, loadData]);
+
+  const handleSimSoftReset = async () => {
+    if (rebootBusy || rebootCooldown > 0) return;
+    setRebootBusy(true);
+    try {
+      const res = await api.softReboot();
+      if (res.ok) {
+        startCooldown(res.data?.cooldown_remaining ?? DEFAULT_SOFT_REBOOT_COOLDOWN_SEC);
+      } else if (res.data?.cooldown_remaining) {
+        startCooldown(res.data.cooldown_remaining);
+      }
+      notify(res.ok ? "success" : "warn", res.message);
+      await loadData();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Soft reboot failed");
+    } finally {
+      setRebootBusy(false);
+    }
+  };
 
   const selectProfile = (p: ApnProfile) => {
     setSelectedId(p.id);
@@ -233,17 +275,30 @@ export const SimApnPage: React.FC<{
             )}
             <h2 className="font-semibold text-slate-900">{t("simPinTitle")}</h2>
           </div>
-          <span
-            className={`text-xs font-mono font-semibold px-2.5 py-1 rounded-full ${
-              simLocked
-                ? "bg-amber-100 text-amber-800"
-                : status?.sim.state === "READY"
-                ? "bg-emerald-100 text-emerald-800"
-                : "bg-rose-100 text-rose-700"
-            }`}
-          >
-            SIM: {status?.sim.state || "--"}
-          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              className={`text-xs font-mono font-semibold px-2.5 py-1 rounded-full ${
+                simLocked
+                  ? "bg-amber-100 text-amber-800"
+                  : status?.sim.state === "READY"
+                  ? "bg-emerald-100 text-emerald-800"
+                  : "bg-rose-100 text-rose-700"
+              }`}
+            >
+              SIM: {status?.sim.state || "--"}
+            </span>
+            {(status?.sim.state === "NOT INSERTED" ||
+              (rebootCooldown > 0 &&
+                status?.sim.state !== "READY" &&
+                status?.sim.state !== "SIM PIN" &&
+                status?.sim.state !== "SIM PUK")) && (
+              <SimSoftResetButton
+                busy={rebootBusy}
+                cooldown={rebootCooldown}
+                onTrigger={handleSimSoftReset}
+              />
+            )}
+          </div>
         </div>
 
         {simLocked && (

@@ -14,6 +14,8 @@ from app.modules.cellular.gpio_power import GpioPowerController
 from app.modules.cellular.modem_service import ModemService
 from app.modules.cellular.network_manager import NetworkManagerAdapter
 from app.modules.cellular.watchdog_service import WatchdogService
+from app.modules.remote.terminal_service import WebTerminalManager
+from app.modules.remote.tunnel_service import CloudflareTunnelService
 from app.modules.system.system_service import SystemService
 
 
@@ -26,11 +28,43 @@ class AppContainer:
     gpio: GpioPowerController
     modem: ModemService
     watchdog: WatchdogService
+    tunnel: CloudflareTunnelService
+    terminal: WebTerminalManager
     rate_limiter: LoginRateLimiter
 
 
 def get_container(request: Request) -> AppContainer:
     return request.app.state.container
+
+
+def authenticate_token(token: str | None, container: AppContainer) -> dict[str, Any] | None:
+    """Validate a JWT session token for either admin or active temporary support session."""
+    if not token:
+        return None
+
+    secret = container.db.get_setting("jwt_secret")
+    payload = decode_access_token(token, secret)
+    if not payload or "sub" not in payload:
+        return None
+
+    role = str(payload.get("role", "admin"))
+    if role == "support":
+        sid = payload.get("sid")
+        if not container.tunnel.is_support_session_valid(str(sid) if sid else None):
+            return None
+        return {
+            "username": str(payload["sub"]),
+            "role": "support",
+            "must_change_password": False,
+            "support_session_id": str(sid),
+        }
+
+    user = container.db.get_user(str(payload["sub"]))
+    if user is None:
+        return None
+    user["role"] = "admin"
+    user["support_session_id"] = None
+    return user
 
 
 def get_current_user(
@@ -49,18 +83,21 @@ def get_current_user(
             detail="Authentication required",
         )
 
-    secret = container.db.get_setting("jwt_secret")
-    payload = decode_access_token(token, secret)
-    if not payload or "sub" not in payload:
+    user = authenticate_token(token, container)
+    if user is None:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired session",
         )
+    return user
 
-    user = container.db.get_user(str(payload["sub"]))
-    if user is None:
+
+def require_admin_user(
+    user: dict[str, Any] = Depends(get_current_user),
+) -> dict[str, Any]:
+    if user.get("role", "admin") != "admin":
         raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="User not found",
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Administrator privileges required for this action",
         )
     return user

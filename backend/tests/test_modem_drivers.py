@@ -63,3 +63,12 @@ def test_generic_csq_and_cops_parsers() -> None:
     op, rat = BaseModemDriver.parse_cops(ATResponse("AT+COPS?", ['+COPS: 0,0,"AIS 4G LTE",7'], "", True))
     assert op == "AIS 4G LTE"
     assert rat == "LTE"
+
+
+def test_parse_cpin_error_codes() -> None:
+    assert BaseModemDriver.parse_cpin(ATResponse("AT+CPIN?", [], "", False, "+CME ERROR: SIM not inserted")) == "NOT INSERTED"
+    assert BaseModemDriver.parse_cpin(ATResponse("AT+CPIN?", [], "", False, "+CME ERROR: 10")) == "NOT INSERTED"
+    assert BaseModemDriver.parse_cpin(ATResponse("AT+CPIN?", [], "", False, "+CME ERROR: 100")) == "UNKNOWN"
+    assert BaseModemDriver.parse_cpin(ATResponse("AT+CPIN?", [], "", False, "+CME ERROR: 11")) == "SIM PIN"
+    assert BaseModemDriver.parse_cpin(ATResponse("AT+CPIN?", [], "", False, "+CME ERROR: 12")) == "SIM PUK"
+    assert BaseModemDriver.parse_cpin(ATResponse("AT+CPIN?", ["+CPIN: READY"], "", True)) == "READY"

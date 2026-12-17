@@ -29,6 +29,9 @@ from app.modules.cellular.routers import (
     watchdog as cellular_watchdog,
 )
 from app.modules.cellular.watchdog_service import WatchdogService
+from app.modules.remote import router as remote_router
+from app.modules.remote.terminal_service import WebTerminalManager
+from app.modules.remote.tunnel_service import CloudflareTunnelService
 from app.modules.system import router as system_router
 from app.modules.system.system_service import SystemService
 
@@ -62,6 +65,13 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
     )
     modem_svc = ModemService(db=db, network=network_mgr, gpio=gpio_ctrl, mode=cfg.mode)
     watchdog_svc = WatchdogService(db=db, modem=modem_svc, network=network_mgr)
+    terminal_mgr = WebTerminalManager(db=db, mode=cfg.mode)
+    tunnel_svc = CloudflareTunnelService(
+        db=db,
+        target_port=cfg.port,
+        mode=cfg.mode,
+        on_session_ended=terminal_mgr.revoke_support_sessions,
+    )
     rate_limiter = LoginRateLimiter(max_attempts=5, window_seconds=300)
 
     container = AppContainer(
@@ -72,6 +82,8 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
         gpio=gpio_ctrl,
         modem=modem_svc,
         watchdog=watchdog_svc,
+        tunnel=tunnel_svc,
+        terminal=terminal_mgr,
         rate_limiter=rate_limiter,
     )
 
@@ -83,6 +95,8 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
         try:
             yield
         finally:
+            await tunnel_svc.stop(reason="IRIV Manager shutting down")
+            await terminal_mgr.close_all()
             await watchdog_svc.stop()
             await modem_svc.transport.close()
             db.close()
@@ -119,6 +133,9 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
     app.include_router(cellular_watchdog.router)
     app.include_router(cellular_console.router)
     app.include_router(cellular_simulator.router)
+
+    # Feature Module: Remote Support & Web Terminal (/api/remote/*)
+    app.include_router(remote_router.router)
 
     # Serve bundled React SPA if built
     static_dir: Path = cfg.static_dir

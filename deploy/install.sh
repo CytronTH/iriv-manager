@@ -33,11 +33,38 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-echo "=== [1/6] Installing system packages (python3-venv, gpiod) ==="
+echo "=== [1/7] Installing system packages (python3-venv, gpiod, libqmi-utils, libmbim-utils, curl) ==="
 apt-get update -y
-apt-get install -y python3 python3-venv python3-pip gpiod
+apt-get install -y python3 python3-venv python3-pip gpiod libqmi-utils libmbim-utils curl
 
-echo "=== [2/6] Configuring IRIV PiControl Mini PCIe Power (GPIO 6) ==="
+echo "=== [2/7] Installing cloudflared (Cloudflare Tunnel for Remote Support) ==="
+if ! command -v cloudflared >/dev/null 2>&1; then
+  ARCH="$(dpkg --print-architecture)"
+  CF_BIN=""
+  case "${ARCH}" in
+    arm64) CF_BIN="cloudflared-linux-arm64" ;;
+    armhf) CF_BIN="cloudflared-linux-armhf" ;;
+    amd64) CF_BIN="cloudflared-linux-amd64" ;;
+    *) CF_BIN="" ;;
+  esac
+  if [[ -n "${CF_BIN}" ]]; then
+    CF_URL="https://github.com/cloudflare/cloudflared/releases/latest/download/${CF_BIN}"
+    echo "Downloading ${CF_BIN} from Cloudflare GitHub releases..."
+    if curl -fsSL --retry 2 --connect-timeout 15 -o /usr/local/bin/cloudflared "${CF_URL}"; then
+      chmod +x /usr/local/bin/cloudflared
+      echo "Installed cloudflared: $(/usr/local/bin/cloudflared --version 2>&1 | head -n 1)"
+    else
+      echo "WARNING: Could not download cloudflared (check internet). Remote Support Quick Tunnel can be enabled later by installing cloudflared."
+      rm -f /usr/local/bin/cloudflared
+    fi
+  else
+    echo "WARNING: Unsupported architecture '${ARCH}' for automatic cloudflared install."
+  fi
+else
+  echo "cloudflared already installed: $(cloudflared --version 2>&1 | head -n 1)"
+fi
+
+echo "=== [3/7] Configuring IRIV PiControl Mini PCIe Power (GPIO 6) ==="
 BOOT_CFG=""
 if [[ -f /boot/firmware/config.txt ]]; then
   BOOT_CFG="/boot/firmware/config.txt"
@@ -56,16 +83,27 @@ if [[ -n "${BOOT_CFG}" ]]; then
   fi
 fi
 
-if command -v gpioset >/dev/null 2>&1; then
-  gpioset gpiochip0 6=1 2>/dev/null || gpioset -t0 -c gpiochip0 6=1 2>/dev/null || true
+DETECTED_GPIO_CHIP="gpiochip0"
+if command -v gpiodetect >/dev/null 2>&1; then
+  RP1_CHIP="$(gpiodetect 2>/dev/null | awk '/pinctrl-rp1/{print $1; exit}')"
+  BCM_CHIP="$(gpiodetect 2>/dev/null | awk '/pinctrl-bcm2711|pinctrl-bcm2835/{print $1; exit}')"
+  if [[ -n "${RP1_CHIP}" ]]; then
+    DETECTED_GPIO_CHIP="${RP1_CHIP}"
+  elif [[ -n "${BCM_CHIP}" ]]; then
+    DETECTED_GPIO_CHIP="${BCM_CHIP}"
+  fi
 fi
 
-echo "=== [3/6] Installing ModemManager udev ignore rule (Quectel / SIMCom) ==="
+if command -v gpioset >/dev/null 2>&1; then
+  gpioset "${DETECTED_GPIO_CHIP}" 6=1 2>/dev/null || gpioset -t0 -c "${DETECTED_GPIO_CHIP}" 6=1 2>/dev/null || true
+fi
+
+echo "=== [4/7] Installing ModemManager udev ignore rule (Quectel / SIMCom) ==="
 cp "${SRC_DIR}/deploy/99-iriv-manager-mm-ignore.rules" /etc/udev/rules.d/99-iriv-manager-mm-ignore.rules
 udevadm control --reload-rules || true
 udevadm trigger || true
 
-echo "=== [4/6] Copying application files to ${INSTALL_DIR} ==="
+echo "=== [5/7] Copying application files to ${INSTALL_DIR} ==="
 mkdir -p "${INSTALL_DIR}"
 rm -rf "${INSTALL_DIR}/backend"
 cp -r "${SRC_DIR}/backend" "${INSTALL_DIR}/backend"
@@ -82,7 +120,7 @@ if [[ ! -f "${INSTALL_DIR}/backend/static/index.html" ]]; then
   fi
 fi
 
-echo "=== [5/6] Setting up Python virtual environment ==="
+echo "=== [6/7] Setting up Python virtual environment ==="
 if [[ ! -d "${INSTALL_DIR}/venv" ]]; then
   python3 -m venv "${INSTALL_DIR}/venv"
 fi
@@ -106,7 +144,7 @@ IRIVM_ADMIN_USER=admin
 IRIVM_ADMIN_PASSWORD=${ADMIN_PASS}
 IRIVM_SERIAL_PORT=auto
 IRIVM_SERIAL_BAUD=115200
-IRIVM_GPIO_CHIP=gpiochip0
+IRIVM_GPIO_CHIP=${DETECTED_GPIO_CHIP}
 IRIVM_GPIO_PIN=6
 IRIVM_GPIO_PULSE_SEC=3.0
 EOF
@@ -116,7 +154,7 @@ else
   echo "Keeping existing ${ENV_FILE}"
 fi
 
-echo "=== [6/6] Enabling and starting systemd service ==="
+echo "=== [7/7] Enabling and starting systemd service ==="
 cp "${SRC_DIR}/deploy/${SERVICE_NAME}" "/etc/systemd/system/${SERVICE_NAME}"
 systemctl daemon-reload
 systemctl enable "${SERVICE_NAME}"

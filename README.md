@@ -26,6 +26,16 @@
 - **Interactive AT Command Console & Diagnostics**: ส่งคำสั่ง AT อย่างปลอดภัยผ่าน Serial Lock พร้อมคำสั่งลัด และทดสอบ Ping / DNS
 - **Hardware Simulator Mode (Mock Quectel EC25-E)**: เปิดใช้งานอัตโนมัติบน Windows/macOS (หรือ `IRIVM_MODE=mock`)
 
+### 3. Remote Support & Web Terminal (`/api/remote/*`)
+- **Cloudflare Quick Tunnel (1-Click Remote Support)**:
+  - กดปุ่มเดียวเพื่อเปิดลิงก์ HTTPS ชั่วคราว (`https://*.trycloudflare.com`) ทะลุ 4G CGNAT และ Firewall โดยไม่ต้องเปิด Port Forward และไม่ต้องสมัครบัญชี
+  - **Temporary Support Passcode**: สร้างรหัสผ่านชั่วคราวสำหรับบัญชี `support` อัตโนมัติ (ลูกค้าไม่ต้องแชร์รหัส `admin` จริง) พร้อมปุ่ม **"คัดลอกข้อความส่งให้ Support"** เพื่อวางส่งทาง LINE/แชทได้ทันที
+  - **Auto-Expire Timer & Kill Switch**: ตั้งเวลาปิดอัตโนมัติ (15 นาที – 4 ชั่วโมง), ต่อเวลา +30 นาที และกดปิดได้ทุกเมื่อจากแถบแจ้งเตือนด้านบน (ยกเลิกสิทธิ์บัญชี `support` และตัด Web Terminal ทันที)
+  - รองรับ **Cloudflare Named Tunnel** (ใส่ Token เอง) สำหรับผู้ที่ต้องการลิงก์โดเมนถาวร
+- **Web Terminal (Interactive Raspberry Pi Shell)**:
+  - Terminal จริงในเบราว์เซอร์ (`xterm.js` + Linux PTY ผ่าน WebSocket) ใช้งานได้ทั้งผ่าน LAN และผ่าน Cloudflare Tunnel
+  - มาพร้อมปุ่มคำสั่งตรวจสอบด่วนสำหรับ IRIV PiControl (`uname`, `ip a/r`, `lsusb`, `nmcli`, `systemctl status`, `journalctl`) และ Simulator Shell เมื่อทดสอบบน Windows/macOS
+
 ---
 
 ## การติดตั้งบน IRIV PiControl (Raspberry Pi OS)
@@ -40,7 +50,7 @@
    ```
    *(เฉพาะกรณีที่แก้ไขโค้ด Frontend เอง ให้รัน `cd frontend && npm install && npm run build` บนเครื่องพัฒนาที่มี Node.js 20+ ก่อน deploy)*
    สคริปต์จะติดตั้งและตั้งค่าให้อัตโนมัติ:
-   - ติดตั้ง `python3-venv` และ `gpiod`
+   - ติดตั้ง `python3-venv`, `gpiod`, `libqmi-utils`, `libmbim-utils` และ **`cloudflared`** (สำหรับ Remote Support Tunnel)
    - เพิ่ม `gpio=6=op,dh` ใน `/boot/firmware/config.txt` (หรือ `/boot/config.txt`) เพื่อเปิดไฟเลี้ยง Mini PCIe ตอนบูต
    - ติดตั้ง udev rule `/etc/udev/rules.d/99-iriv-manager-mm-ignore.rules` กัน `ModemManager` แย่งพอร์ต Serial
    - ติดตั้งไปที่ `/opt/iriv-manager`, ตั้งค่า `/etc/iriv-manager.env`, และเปิดใช้งาน `iriv-manager.service`

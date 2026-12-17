@@ -31,3 +31,16 @@ def test_at_console_and_network_diagnostics(authed_client: TestClient) -> None:
         },
     )
     assert hw_put.status_code == 200
+
+
+def test_soft_reboot_cooldown(authed_client: TestClient) -> None:
+    first = authed_client.post("/api/cellular/reboot").json()
+    assert first["ok"] is True
+    assert first["data"]["cooldown_remaining"] > 0
+
+    status_data = authed_client.get("/api/cellular/status").json()
+    assert status_data["soft_reboot_cooldown_remaining"] > 0
+
+    second = authed_client.post("/api/cellular/reboot").json()
+    assert second["ok"] is False
+    assert second["data"]["cooldown_remaining"] > 0

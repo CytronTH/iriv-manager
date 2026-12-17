@@ -99,6 +99,7 @@ export const LoginPage: React.FC<{ onLoggedIn: (user: UserInfo) => void }> = ({ 
         </form>
 
         <p className="mt-5 text-center text-xs text-slate-400">{t("defaultCredHint")}</p>
+        <p className="mt-1.5 text-center text-[11px] text-slate-400">{t("remoteLoginHint")}</p>
       </div>
     </div>
   );

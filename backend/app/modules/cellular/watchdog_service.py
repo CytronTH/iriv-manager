@@ -100,7 +100,7 @@ class WatchdogService:
         """Run one connectivity healthcheck and execute recovery escalation if threshold reached."""
         async with self._check_lock:
             cfg = self.db.get_setting("watchdog", {})
-            net_cfg = self.db.get_setting("network", {})
+            net_cfg, detected = self.modem.sync_network_interface()
             targets = cfg.get("ping_targets") or ["8.8.8.8"]
             timeout = int(cfg.get("ping_timeout_seconds", 4))
             iface = net_cfg.get("cellular_interface", "usb0")
@@ -115,6 +115,22 @@ class WatchdogService:
                     self.last_check_ok = False
                     self.last_action = "MODEM_OFFLINE"
                     return self.get_status()
+
+                # If the detected cellular interface is DOWN or has no IPv4 yet (e.g. QMI/MBIM/ECM after boot
+                # or USB mode switch), proactively establish the data session before counting failures.
+                if detected is not None:
+                    ifaces = await self.network.get_interfaces(net_cfg)
+                    cur_iface = next((i for i in ifaces if i["name"] == iface), None)
+                    if cur_iface is None or not cur_iface.get("ipv4"):
+                        conn_res = await self.modem.ensure_data_connection(force_reconnect=False)
+                        if conn_res.get("interface"):
+                            iface = conn_res["interface"]
+                        self.db.add_log(
+                            "INFO" if conn_res.get("ok") else "WARN",
+                            "WATCHDOG",
+                            f"Auto-connect ({detected['mode']} / {iface}): {conn_res.get('message', '')}",
+                            {"mode": detected["mode"], "interface": iface, "ok": bool(conn_res.get("ok"))},
+                        )
 
             ok = False
             used_target = targets[0]
@@ -138,8 +154,8 @@ class WatchdogService:
                     self.db.add_log(
                         "INFO",
                         "WATCHDOG",
-                        f"Cellular connectivity restored (ping {used_target} OK, rtt={rtt}ms)",
-                        {"previous_failures": self.consecutive_failures, "previous_stage": self.recovery_stage},
+                        f"Cellular connectivity restored (ping {used_target} OK via {iface}, rtt={rtt}ms)",
+                        {"previous_failures": self.consecutive_failures, "previous_stage": self.recovery_stage, "interface": iface},
                     )
                 self.consecutive_failures = 0
                 self.recovery_stage = 0
@@ -159,19 +175,28 @@ class WatchdogService:
                 return self.get_status()
 
             # Threshold reached — execute next escalation level
-            await self._escalate_recovery(cfg, iface)
+            await self._escalate_recovery(cfg, net_cfg, iface, detected)
             return self.get_status()
 
-    async def _escalate_recovery(self, cfg: dict[str, Any], iface: str) -> None:
+    async def _escalate_recovery(
+        self,
+        cfg: dict[str, Any],
+        net_cfg: dict[str, Any],
+        iface: str,
+        detected: dict[str, Any] | None = None,
+    ) -> None:
         self.total_recoveries += 1
+        active_profile = self.db.get_active_profile()
 
-        # Level 1: PDP Reactivate + Linux Interface Bounce
+        # Level 1: PDP Reactivate + Linux Interface Bounce (mode-aware for QMI/MBIM/ECM/RNDIS)
         if self.recovery_stage < 1 and cfg.get("enable_interface_bounce", True):
             self.recovery_stage = 1
             self.last_action = "LEVEL_1_INTERFACE_BOUNCE"
-            self.db.add_log("WARN", "WATCHDOG", f"Recovery Level 1: Re-activating PDP & bouncing {iface}")
-            await self.modem.driver.reactivate_pdp()
-            await self.network.bounce_interface(iface)
+            mode_label = detected["mode"] if detected else "CELLULAR"
+            self.db.add_log("WARN", "WATCHDOG", f"Recovery Level 1: Re-activating {mode_label} data & bouncing {iface}")
+            if not detected or detected.get("mode") not in ("QMI", "MBIM"):
+                await self.modem.driver.reactivate_pdp()
+            await self.network.bounce_interface(iface, cfg=net_cfg, profile=active_profile)
             return
 
         # Level 2: Modem Soft Reset (AT+CFUN=1,1) + Re-apply active profile
@@ -180,9 +205,8 @@ class WatchdogService:
             self.last_action = "LEVEL_2_SOFT_RESET"
             self.db.add_log("WARN", "WATCHDOG", "Recovery Level 2: Modem Soft Reset (AT+CFUN=1,1)")
             await self.modem.soft_reboot()
-            active = self.db.get_active_profile()
-            if active:
-                await self.modem.apply_profile(active["id"])
+            if self.modem.mode == "mock" and active_profile:
+                await self.modem.apply_profile(active_profile["id"])
             return
 
         # Level 3: IRIV PiControl Hardware Power Cycle via GPIO 6 (with cooldown protection)

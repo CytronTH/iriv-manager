@@ -17,14 +17,18 @@ async def get_network_state(
     _: dict[str, Any] = Depends(get_current_user),
     container: AppContainer = Depends(get_container),
 ) -> dict[str, Any]:
-    cfg = container.db.get_setting("network", {})
+    usb_mode = await container.modem.driver.get_usb_mode()
+    hint = usb_mode if usb_mode not in ("", "UNKNOWN") else None
+    cfg, detected = container.modem.sync_network_interface(usb_mode_hint=hint)
+    if (not usb_mode or usb_mode == "UNKNOWN") and detected and detected.get("mode"):
+        usb_mode = detected["mode"]
     interfaces = await container.network.get_interfaces(cfg)
     routes = await container.network.get_routes(cfg)
-    usb_mode = await container.modem.driver.get_usb_mode()
     return {
         "backend": container.network.backend_name,
         "config": cfg,
         "usb_mode": usb_mode,
+        "detected_device": detected,
         "interfaces": interfaces,
         "routes": routes,
     }
@@ -44,13 +48,26 @@ async def update_network_config(
 
     cfg = body.model_dump()
     container.db.set_setting("network", cfg)
-    result = await container.network.apply_network_config(cfg)
+    active_profile = container.db.get_active_profile()
+    usb_mode = await container.modem.driver.get_usb_mode()
+    hint = usb_mode if usb_mode not in ("", "UNKNOWN") else None
+
+    result = await container.network.apply_network_config(
+        cfg,
+        profile=active_profile,
+        usb_mode_hint=hint,
+    )
+    if result.get("interface") and result["interface"] != cfg["cellular_interface"]:
+        cfg["cellular_interface"] = result["interface"]
+        container.db.set_setting("network", cfg)
+
     container.db.add_log(
         "INFO" if result["ok"] else "ERROR",
         "NETWORK",
         result["message"],
         {
             "interface": cfg["cellular_interface"],
+            "mode": result.get("mode", hint or "UNKNOWN"),
             "ip_mode": cfg["ip_mode"],
             "static_ip": cfg["static_ip"],
             "routing_mode": cfg["routing_mode"],
@@ -71,6 +88,9 @@ async def set_usb_mode(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=res.get("error") or "Failed to switch USB network mode",
         )
+    # Reset watchdog escalation so USB re-enumeration does not trigger immediate hard resets
+    container.watchdog.consecutive_failures = 0
+    container.watchdog.recovery_stage = 0
     return GenericActionResponse(
         ok=True,
         message=f"USB network mode switched to {body.mode}" + (" (modem rebooted)" if res["rebooted"] else ""),

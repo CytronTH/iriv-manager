@@ -11,6 +11,8 @@ import {
   Terminal,
   Sliders,
   Boxes,
+  Cloud,
+  TerminalSquare,
 } from "lucide-react";
 import { api, type SystemOverview } from "../api/client";
 import type { PageId } from "../components/Layout";
@@ -64,6 +66,7 @@ export const OverviewPage: React.FC<{
 
   const { system, modules } = overview;
   const cellularMod = modules.find((m) => m.id === "cellular");
+  const remoteMod = modules.find((m) => m.id === "remote");
   const tempPct = system.temperature_c !== null ? Math.min(100, Math.round((system.temperature_c / 85) * 100)) : 0;
 
   return (
@@ -189,7 +192,7 @@ export const OverviewPage: React.FC<{
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
           {/* Cellular Manager Feature Card */}
           {cellularMod && (
-            <div className="lg:col-span-8 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col justify-between">
+            <div className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col justify-between">
               <div>
                 <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
                   <div className="flex items-center gap-3">
@@ -279,8 +282,77 @@ export const OverviewPage: React.FC<{
             </div>
           )}
 
+          {/* Remote Support & Web Terminal Module Card */}
+          {remoteMod && (
+            <div className="lg:col-span-6 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col justify-between">
+              <div>
+                <div className="flex flex-wrap items-center justify-between gap-3 mb-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-sky-50 border border-sky-200 text-sky-600 flex items-center justify-center">
+                      <Cloud className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h4 className="font-bold text-slate-900">Remote Support</h4>
+                      <p className="text-xs text-slate-500">Cloudflare Tunnel + Web Terminal</p>
+                    </div>
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border ${
+                      remoteMod.summary.tunnel_state === "running"
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : "bg-slate-100 text-slate-700 border-slate-200"
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        remoteMod.summary.tunnel_state === "running"
+                          ? "bg-emerald-500 animate-pulse"
+                          : "bg-slate-400"
+                      }`}
+                    />
+                    {remoteMod.status}
+                  </span>
+                </div>
+
+                <p className="text-xs text-slate-600 mb-4">{t("remoteModuleDesc")}</p>
+
+                <div className="grid grid-cols-2 gap-3 bg-slate-50 rounded-xl p-3.5 border border-slate-100 text-xs">
+                  <div>
+                    <span className="text-slate-500">Tunnel URL</span>
+                    <p className="font-mono font-semibold text-slate-900 mt-0.5 truncate">
+                      {remoteMod.summary.public_url || "--"}
+                    </p>
+                  </div>
+                  <div>
+                    <span className="text-slate-500">Web Terminals</span>
+                    <p className="font-mono font-semibold text-slate-900 mt-0.5">
+                      {remoteMod.summary.active_terminals ?? 0} active
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-5 pt-4 border-t border-slate-100 flex flex-wrap gap-2">
+                <button
+                  onClick={() => onNavigate("remote")}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-700 text-white text-xs font-semibold cursor-pointer"
+                >
+                  {t("remoteOpenModuleBtn")}
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  onClick={() => onNavigate("terminal")}
+                  className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold cursor-pointer"
+                >
+                  <TerminalSquare className="w-3.5 h-3.5" />
+                  {t("remoteOpenTerminalBtn")}
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* Extensible Platform Note Card */}
-          <div className="lg:col-span-4 bg-slate-900 text-slate-100 rounded-2xl p-5 sm:p-6 flex flex-col justify-between border border-slate-800">
+          <div className="lg:col-span-12 bg-slate-900 text-slate-100 rounded-2xl p-5 sm:p-6 flex flex-col md:flex-row md:items-center md:justify-between gap-4 border border-slate-800">
             <div>
               <span className="text-[11px] font-mono uppercase tracking-wider text-emerald-400">
                 IRIV Manager Platform v{overview.version}

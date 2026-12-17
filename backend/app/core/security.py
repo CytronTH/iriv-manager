@@ -57,13 +57,18 @@ def create_access_token(
     username: str,
     secret_key: str,
     ttl_hours: int = 24,
+    role: str = "admin",
+    support_session_id: str | None = None,
 ) -> str:
     now = datetime.now(timezone.utc)
     payload: dict[str, Any] = {
         "sub": username,
+        "role": role,
         "iat": int(now.timestamp()),
         "exp": int((now + timedelta(hours=ttl_hours)).timestamp()),
     }
+    if support_session_id:
+        payload["sid"] = support_session_id
     return jwt.encode(payload, secret_key, algorithm="HS256")
 
 
