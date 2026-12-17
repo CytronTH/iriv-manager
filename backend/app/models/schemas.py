@@ -551,6 +551,8 @@ class OledButtonConfigUpdate(BaseModel):
     long_press_ms: int = Field(default=1500, ge=400, le=5000)
     short_press_action: Literal["next_page", "wake_only"] = "next_page"
     long_press_action: Literal["toggle_power", "show_qr", "show_network"] = "toggle_power"
+    shutdown_hold_enabled: bool = True
+    shutdown_hold_ms: int = Field(default=5000, ge=3000, le=10000)
 
 
 class OledBuzzerConfigUpdate(BaseModel):
@@ -595,7 +597,7 @@ class OledControlRequest(BaseModel):
         "simulate_button",
     ]
     page_id: Literal["system", "network", "cellular", "remote", "custom_text", "qr_code", "logo"] | None = None
-    press_type: Literal["short", "long"] | None = None
+    press_type: Literal["short", "long", "shutdown_hold"] | None = None
 
 
 class OledLogoUploadRequest(BaseModel):

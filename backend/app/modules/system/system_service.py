@@ -1,24 +1,33 @@
-"""IRIV PiControl system telemetry service (CPU, RAM, Disk, SoC Temp, Board Info)."""
+"""IRIV PiControl system telemetry and power control service."""
 
 from __future__ import annotations
 
+import asyncio
 import os
 import platform
 import shutil
 import socket
+import subprocess
 import time
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
+
+PowerAction = Literal["reboot", "shutdown"]
 
 
 class SystemService:
-    """Collects IRIV PiControl (Raspberry Pi CM4/CM5) system health metrics or mock telemetry."""
+    """Collects IRIV PiControl (Raspberry Pi CM4/CM5) system health metrics and handles power actions."""
 
     def __init__(self, mode: str = "mock") -> None:
         self.mode = mode
         self._started_at = time.monotonic()
         self._prev_cpu_total: int | None = None
         self._prev_cpu_idle: int | None = None
+        self._serial_cache: str | None = None
+        self._ai_hat_cache: dict[str, Any] | None = None
+        self._last_power_action: dict[str, Any] | None = None
+        self._pending_power_task: asyncio.Task[None] | None = None
 
     def get_system_info(self) -> dict[str, Any]:
         if self.mode == "mock":
@@ -32,7 +41,15 @@ class SystemService:
         temp_c = round(46.2 + wave * 0.15, 1)
         return {
             "hostname": "iriv-picontrol-01",
-            "board_model": "Cytron IRIV PiControl (Raspberry Pi CM4)",
+            "board_model": "Cytron IRIV PiControl (Raspberry Pi CM5)",
+            "serial_number": "a99740e25be10a2b",
+            "ai_hat": {
+                "detected": True,
+                "architecture": "HAILO8",
+                "model": "Hailo-8 (26 TOPS)",
+                "firmware": "4.20.0",
+                "board_name": "Hailo-8",
+            },
             "os_name": "Raspberry Pi OS (Debian 12 Bookworm) [Simulated]",
             "kernel": "6.6.51+rpt-rpi-v8",
             "architecture": "aarch64",
@@ -48,6 +65,158 @@ class SystemService:
             "temperature_c": temp_c,
             "system_uptime_seconds": 86400 + elapsed,
             "service_uptime_seconds": elapsed,
+        }
+
+    def _read_serial_number(self) -> str:
+        if self._serial_cache is not None:
+            return self._serial_cache
+        dt_serial = Path("/proc/device-tree/serial-number")
+        if dt_serial.is_file():
+            try:
+                val = dt_serial.read_bytes().replace(b"\x00", b"").decode("utf-8", errors="ignore").strip()
+                if val:
+                    self._serial_cache = val
+                    return val
+            except Exception:
+                pass
+        cpuinfo = Path("/proc/cpuinfo")
+        if cpuinfo.is_file():
+            try:
+                for line in cpuinfo.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if line.lower().startswith("serial"):
+                        parts = line.split(":", 1)
+                        if len(parts) == 2 and parts[1].strip():
+                            self._serial_cache = parts[1].strip()
+                            return self._serial_cache
+            except Exception:
+                pass
+        self._serial_cache = ""
+        return ""
+
+    def _detect_ai_hat(self) -> dict[str, Any]:
+        if self._ai_hat_cache is not None:
+            return self._ai_hat_cache
+        empty: dict[str, Any] = {
+            "detected": False,
+            "architecture": "",
+            "model": "",
+            "firmware": "",
+            "board_name": "",
+        }
+        hailortcli = shutil.which("hailortcli")
+        if not hailortcli:
+            self._ai_hat_cache = empty
+            return empty
+        try:
+            proc = subprocess.run(
+                [hailortcli, "fw-control", "identify"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if proc.returncode != 0:
+                self._ai_hat_cache = empty
+                return empty
+            arch = ""
+            fw = ""
+            board = ""
+            for line in proc.stdout.replace("\x00", "").splitlines():
+                if ":" not in line:
+                    continue
+                k, v = line.split(":", 1)
+                kl = k.strip().lower()
+                val = v.strip()
+                if kl == "device architecture":
+                    arch = val
+                elif kl == "firmware version":
+                    fw = val.split(" ", 1)[0].strip()
+                elif kl == "board name":
+                    board = val
+            if not arch and not board:
+                self._ai_hat_cache = empty
+                return empty
+            model = board or arch
+            arch_u = arch.upper()
+            if arch_u == "HAILO8L":
+                model = "Hailo-8L (13 TOPS)"
+            elif arch_u == "HAILO8":
+                model = "Hailo-8 (26 TOPS)"
+            elif arch_u == "HAILO10H":
+                model = "Hailo-10H"
+            self._ai_hat_cache = {
+                "detected": True,
+                "architecture": arch_u,
+                "model": model,
+                "firmware": fw,
+                "board_name": board,
+            }
+            return self._ai_hat_cache
+        except Exception:
+            self._ai_hat_cache = empty
+            return empty
+
+    @property
+    def last_power_action(self) -> dict[str, Any] | None:
+        return self._last_power_action
+
+    async def request_power_action(
+        self,
+        action: PowerAction,
+        actor: str = "admin",
+        source: str = "web_ui",
+        delay_seconds: float = 1.5,
+        on_before_execute: Any | None = None,
+    ) -> dict[str, Any]:
+        """Schedule a graceful board reboot or shutdown (simulated in mock mode)."""
+        record = {
+            "action": action,
+            "actor": actor,
+            "source": source,
+            "mode": self.mode,
+            "requested_at": datetime.now(timezone.utc).isoformat(),
+            "delay_seconds": delay_seconds,
+        }
+        self._last_power_action = record
+
+        if self.mode == "mock":
+            if callable(on_before_execute):
+                res = on_before_execute()
+                if asyncio.iscoroutine(res):
+                    await res
+            label = "reboot" if action == "reboot" else "shutdown"
+            return {
+                "ok": True,
+                "message": f"[MOCK] System {label} scheduled by {actor} ({source}).",
+                "data": record,
+            }
+
+        async def _delayed_exec() -> None:
+            await asyncio.sleep(max(0.2, delay_seconds))
+            if callable(on_before_execute):
+                try:
+                    res = on_before_execute()
+                    if asyncio.iscoroutine(res):
+                        await res
+                except Exception:
+                    pass
+            cmd = ["systemctl", "reboot"] if action == "reboot" else ["systemctl", "poweroff"]
+            if not shutil.which("systemctl"):
+                cmd = ["reboot"] if action == "reboot" else ["shutdown", "-h", "now"]
+            try:
+                subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                fallback = ["reboot"] if action == "reboot" else ["shutdown", "-h", "now"]
+                try:
+                    subprocess.Popen(fallback, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                except Exception:
+                    pass
+
+        self._pending_power_task = asyncio.create_task(_delayed_exec())
+        label = "Rebooting" if action == "reboot" else "Shutting down"
+        return {
+            "ok": True,
+            "message": f"{label} IRIV board in {delay_seconds:.1f}s...",
+            "data": record,
         }
 
     def _read_os_pretty_name(self) -> str:
@@ -140,6 +309,8 @@ class SystemService:
         return {
             "hostname": socket.gethostname(),
             "board_model": self._read_board_model(),
+            "serial_number": self._read_serial_number(),
+            "ai_hat": self._detect_ai_hat(),
             "os_name": self._read_os_pretty_name(),
             "kernel": platform.release(),
             "architecture": platform.machine(),

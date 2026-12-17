@@ -641,6 +641,33 @@ export const th = {
   oledAlarmTriggerBtn: "สั่ง Alarm ทันที",
   oledAlarmCopyApiCurl: "คัดลอกคำสั่ง curl Alarm API",
   oledAlarmCopyNodeRed: "คัดลอก Node-RED Flow สำหรับ Alarm",
+
+  // Board Power Control, Hardware Extras & Node-RED Service Manager
+  boardSerialLabel: "หมายเลขซีเรียล (Serial)",
+  aiHatLabel: "โมดูล AI HAT+",
+  aiHatNotDetected: "ไม่พบโมดูล AI HAT+",
+  rebootBoardBtn: "รีบูตบอร์ด",
+  shutdownBoardBtn: "ปิดเครื่อง (Shutdown)",
+  powerConfirmRebootTitle: "ยืนยันการรีบูตบอร์ด IRIV?",
+  powerConfirmRebootDesc: "บอร์ดจะรีสตาร์ตระบบปฏิบัติการทั้งหมด การเชื่อมต่อ Web UI, SSH และบริการบนบอร์ดจะหลุดชั่วคราวประมาณ 30–60 วินาที",
+  powerConfirmShutdownTitle: "ยืนยันการปิดเครื่อง (Shutdown)?",
+  powerConfirmShutdownDesc: "บอร์ดจะปิดระบบอย่างปลอดภัยและดับไฟหน้าจอ OLED คุณจะต้องจ่ายไฟใหม่หรือรีเซ็ตฮาร์ดแวร์ที่หน้างานเพื่อเปิดบอร์ดอีกครั้ง",
+  powerShutdownAdminOnly: "เฉพาะผู้ดูแลระบบ (Admin) เท่านั้นที่สั่ง Shutdown ได้",
+  noderedSvcTitle: "การจัดการ Node-RED Service (ลดความซ้ำซ้อน)",
+  noderedSvcDesc: "IRIV Manager ครอบคลุมหน้าที่หลักของ Node-RED โรงงานแล้ว (จอ OLED, Wi-Fi Hotspot, System Telemetry และปุ่ม Shutdown) แนะนำให้ปิด Node-RED เพื่อประหยัด RAM ~100+ MB และลดภาระ CPU",
+  noderedSvcRunning: "กำลังทำงาน (Active)",
+  noderedSvcStopped: "หยุดทำงานแล้ว (Stopped)",
+  noderedSvcNotInstalled: "ไม่ได้ติดตั้ง Node-RED",
+  noderedSvcAutostartOn: "Auto-start: เปิดอยู่",
+  noderedSvcAutostartOff: "Auto-start: ปิดแล้ว",
+  noderedSvcDisableBtn: "หยุดและปิด Auto-start Node-RED",
+  noderedSvcEnableBtn: "เปิดกลับมาทำงาน (Start & Enable)",
+  noderedSvcConfirmDisable: "ต้องการหยุดการทำงานและปิด Auto-start ของ nodered.service หรือไม่? (คุณสามารถกดเปิดกลับมาได้ทุกเมื่อจากหน้านี้)",
+  noderedSvcBannerRunning: "Node-RED ยังทำงานอยู่เบื้องหลัง",
+  noderedSvcManageLink: "จัดการใน Settings",
+  oledButtonShutdownHoldEnabled: "เปิดใช้การกดปุ่มค้างเพื่อ Shutdown (3 ระดับ + นับถอยหลังบน OLED)",
+  oledButtonShutdownHoldMs: "เวลากดค้างสำหรับ Shutdown (ms)",
+  oledButtonShutdownHint: "กดสั้น (<1.5 วิ): เปลี่ยนหน้า/ปิดเสียง • กดค้างแล้วปล่อย (1.5–2.5 วิ): Long Press • กดค้างต่อจนครบ 5 วิ (จอนับถอยหลัง): Shutdown",
 } as const;
 
 export type TranslationKey = keyof typeof th;

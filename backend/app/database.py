@@ -245,6 +245,8 @@ DEFAULT_OLED_CONFIG: dict[str, Any] = {
         "long_press_ms": 1500,
         "short_press_action": "next_page",  # "next_page" | "wake_only"
         "long_press_action": "toggle_power",  # "toggle_power" | "show_qr" | "show_network"
+        "shutdown_hold_enabled": True,
+        "shutdown_hold_ms": 5000,
     },
     "buzzer": {
         "enabled": True,

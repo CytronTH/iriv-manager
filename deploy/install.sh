@@ -2,13 +2,14 @@
 set -euo pipefail
 
 # IRIV Manager Installer for Cytron IRIV PiControl (Raspberry Pi OS Bookworm & Bullseye)
-# Usage: sudo bash deploy/install.sh [--port 8080] [--password mypassword]
+# Usage: sudo bash deploy/install.sh [--port 8080] [--password mypassword] [--keep-nodered]
 
 INSTALL_DIR="/opt/iriv-manager"
 ENV_FILE="/etc/iriv-manager.env"
 SERVICE_NAME="iriv-manager.service"
 PORT="8080"
 ADMIN_PASS=""
+KEEP_NODERED="false"
 SRC_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 while [[ $# -gt 0 ]]; do
@@ -20,6 +21,10 @@ while [[ $# -gt 0 ]]; do
     --password)
       ADMIN_PASS="$2"
       shift 2
+      ;;
+    --keep-nodered)
+      KEEP_NODERED="true"
+      shift
       ;;
     *)
       echo "Unknown option: $1"
@@ -208,7 +213,18 @@ else
   echo "Keeping existing ${ENV_FILE}"
 fi
 
-echo "=== [7/7] Enabling and starting systemd service ==="
+echo "=== [7/8] Disabling stock Node-RED service (replaced by IRIV Manager) ==="
+if [[ "${KEEP_NODERED}" == "true" ]]; then
+  echo "Keeping nodered.service untouched (--keep-nodered specified)."
+elif systemctl list-unit-files nodered.service 2>/dev/null | grep -q "^nodered\.service"; then
+  systemctl stop nodered.service 2>/dev/null || true
+  systemctl disable nodered.service 2>/dev/null || true
+  echo "Stopped and disabled nodered.service (you can re-enable it anytime in IRIV Manager Settings)."
+else
+  echo "nodered.service not installed; skipping."
+fi
+
+echo "=== [8/8] Enabling and starting systemd service ==="
 cp "${SRC_DIR}/deploy/${SERVICE_NAME}" "/etc/systemd/system/${SERVICE_NAME}"
 systemctl daemon-reload
 systemctl enable "${SERVICE_NAME}"

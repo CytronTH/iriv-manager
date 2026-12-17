@@ -137,7 +137,7 @@ export default function App() {
         onQuickStopRemote={handleQuickStopRemote}
         updaterStatus={updaterStatus}
       >
-        {page === "overview" && <OverviewPage onNavigate={setPage} notify={notify} />}
+        {page === "overview" && <OverviewPage user={user} onNavigate={setPage} notify={notify} />}
         {page === "oled" && <OledPage user={user} notify={notify} />}
         {page === "dashboard" && <DashboardPage onNavigate={setPage} notify={notify} />}
         {page === "sim" && <SimApnPage notify={notify} />}

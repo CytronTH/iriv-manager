@@ -6,8 +6,8 @@ set -euo pipefail
 # Quick install (default port 8080):
 #   curl -fsSL https://raw.githubusercontent.com/CytronTH/iriv-manager/main/deploy/bootstrap.sh | sudo bash
 #
-# Custom port / password / auto-reboot:
-#   curl -fsSL https://raw.githubusercontent.com/CytronTH/iriv-manager/main/deploy/bootstrap.sh | sudo bash -s -- --port 8080 --password mypass --reboot
+# Custom port / password / keep Node-RED / auto-reboot:
+#   curl -fsSL https://raw.githubusercontent.com/CytronTH/iriv-manager/main/deploy/bootstrap.sh | sudo bash -s -- --port 8080 --password mypass --keep-nodered --reboot
 
 REPO_URL="${IRIVM_REPO_URL:-https://github.com/CytronTH/iriv-manager.git}"
 REPO_BRANCH="${IRIVM_REPO_BRANCH:-main}"

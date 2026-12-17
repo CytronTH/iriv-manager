@@ -6,7 +6,7 @@ from typing import Any
 
 from fastapi import APIRouter, Depends
 
-from app.api.deps import AppContainer, get_container, get_current_user
+from app.api.deps import AppContainer, get_container, get_current_user, require_admin_user
 from app.models.schemas import GenericActionResponse, HardwareSettingsUpdate
 from app.version import APP_VERSION
 
@@ -23,6 +23,7 @@ async def get_system_overview(
     wd_status = container.watchdog.get_status()
     remote_status = container.tunnel.get_status(include_passcode=False)
     oled_status = await container.oled.get_status(include_api_key=False)
+    nodered_status = await container.nodered.get_status()
 
     modules = [
         {
@@ -84,10 +85,81 @@ async def get_system_overview(
         "version": container.updater.get_current_info()["version"] or APP_VERSION,
         "mode": container.config.mode,
         "system": sys_info,
+        "nodered_service": nodered_status,
         "modules": modules,
         "interfaces": cell_status["interfaces"],
         "recent_logs": container.db.list_logs(limit=6),
     }
+
+
+@router.post("/power/reboot", response_model=GenericActionResponse)
+async def reboot_system(
+    user: dict[str, Any] = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> GenericActionResponse:
+    actor = f"{user.get('role', 'admin')}:{user.get('username', 'admin')}"
+    container.db.add_log("WARNING", "SYSTEM", f"System reboot initiated via Web UI by {actor}", {"actor": actor})
+    await container.oled.notify_power_action("reboot")
+    res = await container.system.request_power_action(
+        action="reboot",
+        actor=actor,
+        source="web_ui",
+        delay_seconds=1.5,
+    )
+    return GenericActionResponse(ok=res["ok"], message=res["message"], data=res["data"])
+
+
+@router.post("/power/shutdown", response_model=GenericActionResponse)
+async def shutdown_system(
+    user: dict[str, Any] = Depends(require_admin_user),
+    container: AppContainer = Depends(get_container),
+) -> GenericActionResponse:
+    actor = f"{user.get('role', 'admin')}:{user.get('username', 'admin')}"
+    container.db.add_log("WARNING", "SYSTEM", f"System shutdown initiated via Web UI by {actor}", {"actor": actor})
+    await container.oled.notify_power_action("shutdown")
+    res = await container.system.request_power_action(
+        action="shutdown",
+        actor=actor,
+        source="web_ui",
+        delay_seconds=1.5,
+        on_before_execute=container.oled.clear_for_shutdown,
+    )
+    return GenericActionResponse(ok=res["ok"], message=res["message"], data=res["data"])
+
+
+@router.get("/nodered")
+async def get_nodered_service_status(
+    _: dict[str, Any] = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    svc = await container.nodered.get_status()
+    oled_nr = await container.oled.get_nodered_status()
+    wifi_nr = container.board_network.inspect_nodered_hotspot()
+    return {
+        **svc,
+        "oled_conflict": bool(oled_nr.get("active_conflict", False)),
+        "wifi_conflict": bool(wifi_nr.get("active_conflict", False)),
+    }
+
+
+@router.post("/nodered/disable", response_model=GenericActionResponse)
+async def disable_nodered_service(
+    user: dict[str, Any] = Depends(require_admin_user),
+    container: AppContainer = Depends(get_container),
+) -> GenericActionResponse:
+    actor = str(user.get("username", "admin"))
+    res = await container.nodered.disable(actor=actor)
+    return GenericActionResponse(ok=res["ok"], message=res["message"], data={"status": res["status"]})
+
+
+@router.post("/nodered/enable", response_model=GenericActionResponse)
+async def enable_nodered_service(
+    user: dict[str, Any] = Depends(require_admin_user),
+    container: AppContainer = Depends(get_container),
+) -> GenericActionResponse:
+    actor = str(user.get("username", "admin"))
+    res = await container.nodered.enable(actor=actor)
+    return GenericActionResponse(ok=res["ok"], message=res["message"], data={"status": res["status"]})
 
 
 @router.get("/hardware")

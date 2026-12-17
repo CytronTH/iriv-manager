@@ -18,6 +18,7 @@ from app.modules.cellular.watchdog_service import WatchdogService
 from app.modules.oled.oled_service import OledService
 from app.modules.remote.terminal_service import WebTerminalManager
 from app.modules.remote.tunnel_service import CloudflareTunnelService
+from app.modules.system.nodered_service import NodeRedServiceManager
 from app.modules.system.system_service import SystemService
 from app.modules.updater.updater_service import UpdaterService
 
@@ -27,6 +28,7 @@ class AppContainer:
     config: AppConfig
     db: Database
     system: SystemService
+    nodered: NodeRedServiceManager
     network: NetworkManagerAdapter
     board_network: BoardNetworkService
     gpio: GpioPowerController

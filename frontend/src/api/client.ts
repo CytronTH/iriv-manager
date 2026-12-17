@@ -310,9 +310,35 @@ export interface DetectedPort {
   is_known_modem: number;
 }
 
+export interface AiHatInfo {
+  detected: boolean;
+  architecture: string;
+  model: string;
+  firmware: string;
+  board_name: string;
+}
+
+export interface NodeRedServiceStatus {
+  service_name: string;
+  installed: boolean;
+  active: boolean;
+  active_state: string;
+  enabled: boolean;
+  enabled_state: string;
+  pid: number | null;
+  memory_mb: number | null;
+  port: number;
+  flows_path: string;
+  can_manage: boolean;
+  oled_conflict?: boolean;
+  wifi_conflict?: boolean;
+}
+
 export interface SystemInfo {
   hostname: string;
   board_model: string;
+  serial_number?: string;
+  ai_hat?: AiHatInfo;
   os_name: string;
   kernel: string;
   architecture: string;
@@ -397,6 +423,7 @@ export interface SystemOverview {
   version: string;
   mode: "hardware" | "mock";
   system: SystemInfo;
+  nodered_service?: NodeRedServiceStatus;
   modules: ModuleOverviewItem[];
   interfaces: NetworkInterface[];
   recent_logs: EventLog[];
@@ -545,6 +572,23 @@ export const api = {
 
   // System Overview & Hardware
   getSystemOverview: () => request<SystemOverview>("/api/system/overview"),
+  rebootSystem: () =>
+    request<{ ok: boolean; message: string; data: Record<string, unknown> }>("/api/system/power/reboot", {
+      method: "POST",
+    }),
+  shutdownSystem: () =>
+    request<{ ok: boolean; message: string; data: Record<string, unknown> }>("/api/system/power/shutdown", {
+      method: "POST",
+    }),
+  getNodeRedServiceStatus: () => request<NodeRedServiceStatus>("/api/system/nodered"),
+  disableNodeRedService: () =>
+    request<{ ok: boolean; message: string; data: { status: NodeRedServiceStatus } }>("/api/system/nodered/disable", {
+      method: "POST",
+    }),
+  enableNodeRedService: () =>
+    request<{ ok: boolean; message: string; data: { status: NodeRedServiceStatus } }>("/api/system/nodered/enable", {
+      method: "POST",
+    }),
   getHardwareSettings: () =>
     request<{
       mode: string;
@@ -800,7 +844,7 @@ export const api = {
       | "test_pattern"
       | "simulate_button";
     page_id?: OledPageId;
-    press_type?: "short" | "long";
+    press_type?: "short" | "long" | "shutdown_hold";
   }) =>
     request<{ ok: boolean; message: string; data: Record<string, unknown> }>("/api/oled/control", {
       method: "POST",
@@ -974,6 +1018,8 @@ export interface OledButtonConfig {
   long_press_ms: number;
   short_press_action: "next_page" | "wake_only";
   long_press_action: "toggle_power" | "show_qr" | "show_network";
+  shutdown_hold_enabled: boolean;
+  shutdown_hold_ms: number;
 }
 
 export type BuzzerPatternName =

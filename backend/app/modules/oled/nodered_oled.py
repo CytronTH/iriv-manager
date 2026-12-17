@@ -11,7 +11,7 @@ import shutil
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from app.database import DEFAULT_OLED_CONFIG, Database
 
@@ -44,10 +44,12 @@ class NodeRedOledManager:
         db: Database,
         mode: str = "mock",
         nodered_search_globs: list[str] | None = None,
+        mock_nodered_active_provider: Callable[[], bool] | None = None,
     ) -> None:
         self.db = db
         self.mode = mode
         self._mock = mode == "mock"
+        self._mock_nodered_active_provider = mock_nodered_active_provider
         self._nodered_globs = nodered_search_globs or [
             "/home/*/.node-red/flows*.json",
             "/root/.node-red/flows*.json",
@@ -195,20 +197,26 @@ class NodeRedOledManager:
         saved_tr = cfg.get("nodered_takeover") or copy.deepcopy(DEFAULT_OLED_CONFIG["nodered_takeover"])
 
         if self._mock:
+            mock_svc_active = (
+                bool(self._mock_nodered_active_provider())
+                if callable(self._mock_nodered_active_provider)
+                else True
+            )
             taken_over = bool(self._mock_taken_over or saved_tr.get("taken_over"))
             released = bool(self._mock_released or saved_tr.get("released_to_nodered"))
             if released:
                 taken_over = False
             nodes_disabled = taken_over
+            active_conflict = mock_svc_active and (not nodes_disabled)
             return {
                 "detected": True,
-                "active_conflict": not nodes_disabled,
-                "taken_over": taken_over,
+                "active_conflict": active_conflict,
+                "taken_over": not active_conflict,
                 "released_to_nodered": released,
                 "auto_takeover": bool(saved_tr.get("auto_takeover", True)),
                 "flows_path": "/home/pi/.node-red/flows.json",
                 "backup_path": self._mock_backup or saved_tr.get("backup_path") or "",
-                "nodered_service_active": True,
+                "nodered_service_active": mock_svc_active,
                 "detected_hw_hint": {"i2c_bus": 1, "i2c_address": "0x3c", "width": 128, "height": 64},
                 "matched_nodes": [
                     {
@@ -257,7 +265,7 @@ class NodeRedOledManager:
 
             matched, hw_hint = self._extract_oled_nodes(nodes, button_gpio_pin=btn_pin, buzzer_gpio_pin=buz_pin)
             if matched:
-                active_conflict = any(not m["disabled"] for m in matched)
+                active_conflict = svc_active and any(not m["disabled"] for m in matched)
                 return {
                     "detected": True,
                     "active_conflict": active_conflict,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import math
 import re
 import shutil
 import subprocess
@@ -12,7 +13,7 @@ from typing import Awaitable, Callable, Literal
 
 from app.modules.cellular.gpio_power import detect_gpio_chip
 
-PressType = Literal["short", "long"]
+PressType = Literal["short", "long", "shutdown_hold"]
 EdgeType = Literal["falling", "rising"]
 
 
@@ -54,8 +55,12 @@ class OledButtonListener:
         self,
         on_press: Callable[[PressType], Awaitable[None]],
         mock: bool = False,
+        on_hold_progress: Callable[[int], Awaitable[None]] | None = None,
+        on_hold_cancel: Callable[[], Awaitable[None]] | None = None,
     ) -> None:
         self._on_press = on_press
+        self._on_hold_progress = on_hold_progress
+        self._on_hold_cancel = on_hold_cancel
         self._mock = mock
         self._task: asyncio.Task[None] | None = None
         self._long_timer: asyncio.Task[None] | None = None
@@ -68,6 +73,8 @@ class OledButtonListener:
         self.gpio_pin: int = 4
         self.active_low: bool = True
         self.long_press_ms: int = 1500
+        self.shutdown_hold_enabled: bool = True
+        self.shutdown_hold_ms: int = 5000
         self.running: bool = False
         self.last_error: str = ""
         self.press_count: int = 0
@@ -80,12 +87,16 @@ class OledButtonListener:
         gpio_pin: int,
         active_low: bool,
         long_press_ms: int,
+        shutdown_hold_enabled: bool = True,
+        shutdown_hold_ms: int = 5000,
     ) -> None:
         self.enabled = bool(enabled)
         self.gpio_chip = gpio_chip or "auto"
         self.gpio_pin = int(gpio_pin)
         self.active_low = bool(active_low)
         self.long_press_ms = max(400, min(5000, int(long_press_ms)))
+        self.shutdown_hold_enabled = bool(shutdown_hold_enabled)
+        self.shutdown_hold_ms = max(3000, min(10000, int(shutdown_hold_ms)))
 
     async def start(self) -> None:
         await self.stop()
@@ -209,13 +220,40 @@ class OledButtonListener:
             pressed_at: float | None = None
             last_release_ts = 0.0
             long_fired = False
+            shutdown_fired = False
+            in_shutdown_countdown = False
 
-            async def _long_press_waiter(started_at: float) -> None:
-                nonlocal long_fired, pressed_at
-                await asyncio.sleep(self.long_press_ms / 1000.0)
-                if pressed_at == started_at and not long_fired:
-                    long_fired = True
-                    await self._fire_press("long")
+            async def _hold_monitor(started_at: float) -> None:
+                nonlocal long_fired, shutdown_fired, in_shutdown_countdown
+                if not self.shutdown_hold_enabled:
+                    await asyncio.sleep(self.long_press_ms / 1000.0)
+                    if pressed_at == started_at and not long_fired:
+                        long_fired = True
+                        await self._fire_press("long")
+                    return
+
+                effective_shutdown_ms = max(self.long_press_ms + 1500, self.shutdown_hold_ms)
+                countdown_start_ms = max(self.long_press_ms + 500, effective_shutdown_ms - 3000)
+                await asyncio.sleep(countdown_start_ms / 1000.0)
+                if pressed_at != started_at:
+                    return
+
+                in_shutdown_countdown = True
+                deadline = started_at + (effective_shutdown_ms / 1000.0)
+                last_rem: int | None = None
+                while pressed_at == started_at and not self._stop_event.is_set():
+                    rem_sec = deadline - time.monotonic()
+                    if rem_sec <= 0.0:
+                        shutdown_fired = True
+                        await self._fire_press("shutdown_hold")
+                        return
+                    rem_int = max(1, int(math.ceil(rem_sec)))
+                    if rem_int != last_rem:
+                        last_rem = rem_int
+                        if self._on_hold_progress is not None:
+                            with contextlib.suppress(Exception):
+                                await self._on_hold_progress(rem_int)
+                    await asyncio.sleep(min(0.2, rem_sec))
 
             try:
                 while not self._stop_event.is_set():
@@ -236,19 +274,32 @@ class OledButtonListener:
                             continue
                         pressed_at = now
                         long_fired = False
+                        shutdown_fired = False
+                        in_shutdown_countdown = False
                         self._cancel_long_timer()
-                        self._long_timer = asyncio.create_task(_long_press_waiter(now))
+                        self._long_timer = asyncio.create_task(_hold_monitor(now))
                     elif is_release_edge:
                         if pressed_at is None:
                             continue
                         held_ms = (now - pressed_at) * 1000.0
+                        was_countdown = in_shutdown_countdown
+                        was_shutdown = shutdown_fired
+                        was_long = long_fired
                         pressed_at = None
                         last_release_ts = now
-                        self._cancel_long_timer()
-                        if not long_fired:
-                            press_type: PressType = "long" if held_ms >= self.long_press_ms else "short"
-                            await self._fire_press(press_type)
                         long_fired = False
+                        shutdown_fired = False
+                        in_shutdown_countdown = False
+                        self._cancel_long_timer()
+                        if was_shutdown or was_long:
+                            continue
+                        if was_countdown:
+                            if self._on_hold_cancel is not None:
+                                with contextlib.suppress(Exception):
+                                    await self._on_hold_cancel()
+                            continue
+                        press_type: PressType = "long" if held_ms >= self.long_press_ms else "short"
+                        await self._fire_press(press_type)
             except asyncio.CancelledError:
                 self._cancel_long_timer()
                 raise

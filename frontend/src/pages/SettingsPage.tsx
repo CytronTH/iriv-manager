@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Cpu, Lock, Save } from "lucide-react";
+import { Cpu, Layers, Lock, Play, PowerOff, RefreshCw, Save } from "lucide-react";
 import {
   api,
   type DetectedPort,
   type HardwareSettings,
+  type NodeRedServiceStatus,
   type RemoteStatus,
   type UpdaterStatus,
   type UserInfo,
@@ -24,6 +25,9 @@ export const SettingsPage: React.FC<{
   const [activeDriver, setActiveDriver] = useState("");
   const [ports, setPorts] = useState<DetectedPort[]>([]);
   const [savingHw, setSavingHw] = useState(false);
+  const [nrStatus, setNrStatus] = useState<NodeRedServiceStatus | null>(null);
+  const [nrBusy, setNrBusy] = useState(false);
+  const isAdmin = user.role === "admin";
 
   // Password form
   const [currentPass, setCurrentPass] = useState("");
@@ -33,15 +37,48 @@ export const SettingsPage: React.FC<{
 
   const loadSettings = useCallback(async () => {
     try {
-      const data = await api.getHardwareSettings();
+      const [data, nr] = await Promise.all([
+        api.getHardwareSettings(),
+        api.getNodeRedServiceStatus().catch(() => null),
+      ]);
       setHw(data.hardware);
       setActivePort(data.active_port);
       setActiveDriver(data.active_driver);
       setPorts(data.detected_ports);
+      setNrStatus(nr);
     } catch (e) {
       notify("error", e instanceof Error ? e.message : "Failed to load settings");
     }
   }, [notify]);
+
+  const handleDisableNodeRed = async () => {
+    if (!isAdmin) return;
+    if (!window.confirm(t("noderedSvcConfirmDisable"))) return;
+    setNrBusy(true);
+    try {
+      const res = await api.disableNodeRedService();
+      notify(res.ok ? "success" : "error", res.message);
+      await loadSettings();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Failed to disable Node-RED");
+    } finally {
+      setNrBusy(false);
+    }
+  };
+
+  const handleEnableNodeRed = async () => {
+    if (!isAdmin) return;
+    setNrBusy(true);
+    try {
+      const res = await api.enableNodeRedService();
+      notify(res.ok ? "success" : "error", res.message);
+      await loadSettings();
+    } catch (err) {
+      notify("error", err instanceof Error ? err.message : "Failed to enable Node-RED");
+    } finally {
+      setNrBusy(false);
+    }
+  };
 
   useEffect(() => {
     loadSettings();
@@ -96,6 +133,111 @@ export const SettingsPage: React.FC<{
         onUpdaterStatusChange={onUpdaterStatusChange}
         notify={notify}
       />
+
+      {/* Node-RED Service Management */}
+      {nrStatus && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs space-y-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="flex items-start gap-2.5">
+              <div className="w-9 h-9 rounded-xl bg-slate-900 text-amber-400 flex items-center justify-center shrink-0">
+                <Layers className="w-4 h-4" />
+              </div>
+              <div>
+                <h2 className="font-bold text-slate-900">{t("noderedSvcTitle")}</h2>
+                <p className="text-xs text-slate-500 mt-0.5 max-w-2xl leading-relaxed">
+                  {t("noderedSvcDesc")}
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={loadSettings}
+              disabled={nrBusy}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-600 cursor-pointer"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${nrBusy ? "animate-spin" : ""}`} />
+              {t("refresh")}
+            </button>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full font-semibold ${
+                !nrStatus.installed
+                  ? "bg-slate-100 text-slate-600"
+                  : nrStatus.active
+                  ? "bg-amber-100 text-amber-800"
+                  : "bg-emerald-100 text-emerald-800"
+              }`}
+            >
+              <span
+                className={`w-2 h-2 rounded-full ${
+                  !nrStatus.installed
+                    ? "bg-slate-400"
+                    : nrStatus.active
+                    ? "bg-amber-500"
+                    : "bg-emerald-500"
+                }`}
+              />
+              {!nrStatus.installed
+                ? t("noderedSvcNotInstalled")
+                : nrStatus.active
+                ? t("noderedSvcRunning")
+                : t("noderedSvcStopped")}
+            </span>
+
+            {nrStatus.installed && (
+              <span
+                className={`px-2.5 py-1 rounded-full font-mono text-[11px] font-semibold ${
+                  nrStatus.enabled ? "bg-slate-100 text-slate-700" : "bg-slate-100 text-slate-500"
+                }`}
+              >
+                {nrStatus.enabled ? t("noderedSvcAutostartOn") : t("noderedSvcAutostartOff")}
+              </span>
+            )}
+
+            {nrStatus.active && nrStatus.memory_mb != null && (
+              <span className="px-2.5 py-1 rounded-full bg-rose-50 text-rose-700 font-mono text-[11px] font-semibold">
+                RAM: {nrStatus.memory_mb} MB
+                {nrStatus.pid ? ` • PID ${nrStatus.pid}` : ""}
+              </span>
+            )}
+
+            {nrStatus.flows_path && (
+              <span className="text-[11px] font-mono text-slate-400 truncate max-w-full">
+                {nrStatus.flows_path}
+              </span>
+            )}
+          </div>
+
+          {nrStatus.installed && nrStatus.can_manage && isAdmin && (
+            <div className="flex flex-wrap items-center gap-2.5 pt-1">
+              {(nrStatus.active || nrStatus.enabled) && (
+                <button
+                  type="button"
+                  disabled={nrBusy}
+                  onClick={handleDisableNodeRed}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-rose-600 hover:bg-rose-700 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <PowerOff className="w-3.5 h-3.5" />
+                  {t("noderedSvcDisableBtn")}
+                </button>
+              )}
+              {(!nrStatus.active || !nrStatus.enabled) && (
+                <button
+                  type="button"
+                  disabled={nrBusy}
+                  onClick={handleEnableNodeRed}
+                  className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 disabled:opacity-50 text-white text-xs font-semibold cursor-pointer"
+                >
+                  <Play className="w-3.5 h-3.5" />
+                  {t("noderedSvcEnableBtn")}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Hardware & GPIO Settings */}
       <form

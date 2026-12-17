@@ -36,6 +36,7 @@ from app.modules.remote import router as remote_router
 from app.modules.remote.terminal_service import WebTerminalManager
 from app.modules.remote.tunnel_service import CloudflareTunnelService
 from app.modules.system import router as system_router
+from app.modules.system.nodered_service import NodeRedServiceManager
 from app.modules.system.system_service import SystemService
 from app.modules.updater import router as updater_router
 from app.modules.updater.updater_service import UpdaterService
@@ -60,9 +61,15 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
     hw = db.get_setting("hardware", {})
     net_cfg = db.get_setting("network", {})
     system_svc = SystemService(mode=cfg.mode)
+    nodered_svc = NodeRedServiceManager(db=db, mode=cfg.mode)
     network_mgr = NetworkManagerAdapter(mock=is_mock)
     network_mgr.sync_config(net_cfg)
-    board_network_svc = BoardNetworkService(db=db, network=network_mgr, mode=cfg.mode)
+    board_network_svc = BoardNetworkService(
+        db=db,
+        network=network_mgr,
+        mode=cfg.mode,
+        mock_nodered_active_provider=nodered_svc.is_mock_active,
+    )
 
     gpio_ctrl = GpioPowerController(
         chip=hw.get("gpio_chip", cfg.gpio_chip),
@@ -91,6 +98,7 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
         terminal=terminal_mgr,
         web_port=cfg.port,
         mode=cfg.mode,
+        mock_nodered_active_provider=nodered_svc.is_mock_active,
     )
     rate_limiter = LoginRateLimiter(max_attempts=5, window_seconds=300)
 
@@ -98,6 +106,7 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
         config=cfg,
         db=db,
         system=system_svc,
+        nodered=nodered_svc,
         network=network_mgr,
         board_network=board_network_svc,
         gpio=gpio_ctrl,

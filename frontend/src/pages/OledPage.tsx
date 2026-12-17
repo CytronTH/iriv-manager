@@ -151,7 +151,7 @@ export const OledPage: React.FC<{
       | "goto_page"
       | "test_pattern"
       | "simulate_button",
-    extra?: { page_id?: OledPageId; press_type?: "short" | "long" }
+    extra?: { page_id?: OledPageId; press_type?: "short" | "long" | "shutdown_hold" }
   ) => {
     if (!isAdmin) return;
     setBusy(true);
@@ -1652,6 +1652,60 @@ export const OledPage: React.FC<{
                       <option value="show_network">Jump to Network IP Page</option>
                     </select>
                   </div>
+                </div>
+
+                {/* 3-Tier Hold-to-Shutdown (5s + OLED countdown) */}
+                <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      disabled={!isAdmin}
+                      checked={draftConfig.button.shutdown_hold_enabled ?? true}
+                      onChange={(e) =>
+                        setDraftConfig({
+                          ...draftConfig,
+                          button: {
+                            ...draftConfig.button,
+                            shutdown_hold_enabled: e.target.checked,
+                          },
+                        })
+                      }
+                      className="rounded border-slate-300"
+                    />
+                    <span className="font-semibold text-slate-800">
+                      {t("oledButtonShutdownHoldEnabled")}
+                    </span>
+                  </label>
+                  {(draftConfig.button.shutdown_hold_enabled ?? true) && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 items-end">
+                      <div>
+                        <label className="block text-[11px] text-slate-600 mb-1">
+                          {t("oledButtonShutdownHoldMs")}
+                        </label>
+                        <input
+                          type="number"
+                          min={3000}
+                          max={10000}
+                          step={500}
+                          disabled={!isAdmin}
+                          value={draftConfig.button.shutdown_hold_ms ?? 5000}
+                          onChange={(e) =>
+                            setDraftConfig({
+                              ...draftConfig,
+                              button: {
+                                ...draftConfig.button,
+                                shutdown_hold_ms: Number(e.target.value) || 5000,
+                              },
+                            })
+                          }
+                          className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono"
+                        />
+                      </div>
+                      <p className="text-[11px] text-slate-500 leading-relaxed">
+                        {t("oledButtonShutdownHint")}
+                      </p>
+                    </div>
+                  )}
                 </div>
 
                 {isAdmin && (

@@ -18,7 +18,7 @@ import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from app.database import DEFAULT_BOARD_NETWORK_CONFIG, Database
 from app.modules.cellular.network_manager import NetworkManagerAdapter
@@ -67,11 +67,13 @@ class BoardNetworkService:
         network: NetworkManagerAdapter,
         mode: str = "mock",
         nodered_search_globs: list[str] | None = None,
+        mock_nodered_active_provider: Callable[[], bool] | None = None,
     ) -> None:
         self.db = db
         self.network = network
         self.mode = mode
         self._mock = mode == "mock"
+        self._mock_nodered_active_provider = mock_nodered_active_provider
         self._nodered_globs = nodered_search_globs or [
             "/home/*/.node-red/flows*.json",
             "/root/.node-red/flows*.json",
@@ -967,6 +969,11 @@ class BoardNetworkService:
         saved_tr = bcfg.get("nodered_takeover", {})
 
         if self._mock:
+            mock_svc_active = (
+                bool(self._mock_nodered_active_provider())
+                if callable(self._mock_nodered_active_provider)
+                else True
+            )
             if self._mock_nodered_taken_over or saved_tr.get("taken_over"):
                 return {
                     "detected": True,
@@ -974,7 +981,7 @@ class BoardNetworkService:
                     "taken_over": True,
                     "flows_path": "/home/pi/.node-red/flows.json",
                     "backup_path": self._mock_nodered_backup or saved_tr.get("backup_path") or "/home/pi/.node-red/flows.json.iriv-backup-mock.json",
-                    "nodered_service_active": True,
+                    "nodered_service_active": mock_svc_active,
                     "matched_nodes": [
                         {
                             "id": "iriv-hotspot-exec-01",
@@ -987,11 +994,11 @@ class BoardNetworkService:
                 }
             return {
                 "detected": True,
-                "active_conflict": True,
-                "taken_over": False,
+                "active_conflict": mock_svc_active,
+                "taken_over": not mock_svc_active,
                 "flows_path": "/home/pi/.node-red/flows.json",
                 "backup_path": "",
-                "nodered_service_active": True,
+                "nodered_service_active": mock_svc_active,
                 "matched_nodes": [
                     {
                         "id": "iriv-hotspot-exec-01",
@@ -1040,7 +1047,7 @@ class BoardNetworkService:
                     )
 
             if matched:
-                active_conflict = any(not m["disabled"] for m in matched)
+                active_conflict = svc_active and any(not m["disabled"] for m in matched)
                 return {
                     "detected": True,
                     "active_conflict": active_conflict,

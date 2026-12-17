@@ -7,7 +7,7 @@ import contextlib
 import copy
 import secrets
 import time
-from typing import Any
+from typing import Any, Callable
 
 from PIL import Image
 
@@ -69,6 +69,7 @@ class OledService:
         web_port: int = 8080,
         mode: str = "mock",
         nodered_search_globs: list[str] | None = None,
+        mock_nodered_active_provider: Callable[[], bool] | None = None,
     ) -> None:
         self.db = db
         self.system = system
@@ -83,8 +84,18 @@ class OledService:
         self._mock = mode == "mock"
 
         self.renderer = OledRenderer()
-        self.nodered = NodeRedOledManager(db=db, mode=mode, nodered_search_globs=nodered_search_globs)
-        self.button = OledButtonListener(on_press=self.handle_button_press, mock=self._mock)
+        self.nodered = NodeRedOledManager(
+            db=db,
+            mode=mode,
+            nodered_search_globs=nodered_search_globs,
+            mock_nodered_active_provider=mock_nodered_active_provider,
+        )
+        self.button = OledButtonListener(
+            on_press=self.handle_button_press,
+            mock=self._mock,
+            on_hold_progress=self.handle_shutdown_countdown,
+            on_hold_cancel=self.handle_shutdown_cancelled,
+        )
         self.buzzer = BuzzerController(mock=self._mock)
         self.alarms = AlarmManager(db=db, buzzer=self.buzzer, on_oled_wake=self._on_alarm_oled_wake)
 
@@ -196,6 +207,8 @@ class OledService:
             gpio_pin=int(b.get("gpio_pin", 4)),
             active_low=bool(b.get("active_low", True)),
             long_press_ms=int(b.get("long_press_ms", 1500)),
+            shutdown_hold_enabled=bool(b.get("shutdown_hold_enabled", True)),
+            shutdown_hold_ms=int(b.get("shutdown_hold_ms", 5000)),
         )
 
     async def _init_driver_async(self, cfg: dict[str, Any]) -> None:
@@ -554,11 +567,110 @@ class OledService:
             except asyncio.TimeoutError:
                 continue
 
+    # ── Power Transition & Shutdown Countdown Helpers ─────────────────────
+    async def handle_shutdown_countdown(self, remaining_seconds: int) -> None:
+        cfg = self.get_config()
+        if self._is_released_to_nodered(cfg):
+            return
+        now = time.monotonic()
+        self._last_activity = now
+        if not cfg.get("power_on", True):
+            cfg["power_on"] = True
+            self.save_config(cfg)
+        self._active_override = {
+            "title": "HOLD TO SHUTDOWN",
+            "lines": [
+                f"Powering off in {remaining_seconds}s",
+                "Release button to",
+                "cancel shutdown",
+            ],
+            "priority": "alert",
+            "ttl_seconds": 3,
+            "expires_at": now + 3.0,
+            "source": "gpio_button",
+        }
+        await self.render_once()
+
+    async def handle_shutdown_cancelled(self) -> None:
+        cfg = self.get_config()
+        if self._is_released_to_nodered(cfg):
+            return
+        now = time.monotonic()
+        self._last_activity = now
+        self._active_override = {
+            "title": "CANCELLED",
+            "lines": ["Shutdown cancelled", "System still running"],
+            "priority": "normal",
+            "ttl_seconds": 2,
+            "expires_at": now + 1.8,
+            "source": "gpio_button",
+        }
+        await self.render_once()
+
+    async def notify_power_action(self, action: str) -> None:
+        """Display shutdown/reboot status on OLED and sound a tactile 200ms beep."""
+        cfg = self.get_config()
+        if not self._is_released_to_nodered(cfg):
+            await self.buzzer.play_custom(duration_ms=220, repeat=1, gap_ms=50, label=f"power_{action}")
+            now = time.monotonic()
+            self._last_activity = now
+            if not cfg.get("power_on", True):
+                cfg["power_on"] = True
+                self.save_config(cfg)
+            is_reboot = action == "reboot"
+            self._active_override = {
+                "title": "REBOOTING..." if is_reboot else "SHUTTING DOWN...",
+                "lines": [
+                    "IRIV PiControl",
+                    "Restarting system" if is_reboot else "Safe power off...",
+                    "Please wait",
+                ],
+                "priority": "alert",
+                "ttl_seconds": 60,
+                "expires_at": now + 60.0,
+                "source": "power_control",
+            }
+            with contextlib.suppress(Exception):
+                await self.render_once()
+
+    async def clear_for_shutdown(self) -> None:
+        """Blank the OLED screen immediately before poweroff so no frozen image remains."""
+        cfg = self.get_config()
+        if self._is_released_to_nodered(cfg):
+            return
+        blank = Image.new("1", (self._driver.width, self._driver.height), 0)
+        self._last_rendered_image = blank
+        self._screen_state = "OFF"
+        async with self._io_lock:
+            with contextlib.suppress(Exception):
+                await asyncio.to_thread(self._driver.display_image, blank)
+                await asyncio.to_thread(self._driver.set_power, False)
+
     # ── Controls & Button Handling ────────────────────────────────────────
     async def handle_button_press(self, press_type: PressType) -> dict[str, Any]:
         cfg = self.get_config()
         if self._is_released_to_nodered(cfg):
             return {"ok": False, "message": "OLED control is currently released to Node-RED"}
+
+        bcfg = cfg.get("button", {})
+        if press_type == "shutdown_hold":
+            if not bcfg.get("shutdown_hold_enabled", True):
+                return {"ok": False, "message": "Physical button hold-to-shutdown is disabled"}
+            self.db.add_log(
+                "WARNING",
+                "SYSTEM",
+                "System shutdown initiated via physical User Button hold (GPIO)",
+                {"actor": "gpio_button", "gpio_pin": bcfg.get("gpio_pin", 4)},
+            )
+            await self.notify_power_action("shutdown")
+            res = await self.system.request_power_action(
+                action="shutdown",
+                actor="gpio_button",
+                source="user_button",
+                delay_seconds=1.5,
+                on_before_execute=self.clear_for_shutdown,
+            )
+            return {"ok": res["ok"], "message": res["message"]}
 
         # If an alarm is active or a non-button buzzer pattern is sounding, pressing the physical button immediately silences & acknowledges it!
         is_non_button_buzz = self.buzzer.is_sounding and not self.buzzer.last_pattern.startswith("button_")
