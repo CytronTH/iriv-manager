@@ -997,6 +997,7 @@ export interface OledStatus {
   frames_pushed: number;
   last_error: string;
   button_running: boolean;
+  button_chip: string;
   button_press_count: number;
   button_last_error: string;
   active_override: OledOverrideState | null;

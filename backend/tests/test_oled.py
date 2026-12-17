@@ -14,6 +14,7 @@ from PIL import Image
 from app.database import Database
 from app.modules.oled import nodered_oled as nodered_oled_mod
 from app.modules.oled.nodered_oled import NodeRedOledManager
+from app.modules.oled.oled_button import parse_gpiomon_edge
 from app.modules.oled.oled_driver import pack_image_to_pages
 
 
@@ -296,6 +297,8 @@ def test_nodered_oled_real_flows_auto_takeover_and_safe_restore(tmp_path: Path, 
         {"id": "node-str-1", "type": "String", "z": "tab-oled", "name": "Draw IP", "display": "cfg-oled-1"},
         {"id": "node-clr-1", "type": "Clear", "z": "tab-oled", "name": "Clear", "display": "cfg-oled-1"},
         {"id": "node-exec-1", "type": "exec", "z": "tab-oled", "name": "Legacy OLED Py", "command": "python3 /opt/oled_status.py"},
+        {"id": "node-btn-1", "type": "rpi-gpio in", "z": "tab-oled", "name": "User Button", "pin": "7", "intype": "up"},
+        {"id": "node-di-1", "type": "rpi-gpio in", "z": "tab-plc", "name": "DI0 Sensor", "pin": "11", "intype": "up"},
         {"id": "node-plc-1", "type": "modbus-read", "z": "tab-plc", "name": "Read Tank Level"},
     ]
     flows_file.write_text(json.dumps(sample_flows, indent=2), encoding="utf-8")
@@ -307,8 +310,9 @@ def test_nodered_oled_real_flows_auto_takeover_and_safe_restore(tmp_path: Path, 
     assert info["detected_hw_hint"]["i2c_bus"] == 1
     assert info["detected_hw_hint"]["i2c_address"] == "0x3c"
     matched_ids = {m["id"] for m in info["matched_nodes"]}
-    assert matched_ids == {"cfg-oled-1", "node-str-1", "node-clr-1", "node-exec-1"}
+    assert matched_ids == {"cfg-oled-1", "node-str-1", "node-clr-1", "node-exec-1", "node-btn-1"}
     assert "node-plc-1" not in matched_ids
+    assert "node-di-1" not in matched_ids
 
     # Auto-takeover disables only OLED nodes and creates timestamped backup
     res_to = mgr.takeover_sync(is_auto=True)
@@ -341,3 +345,11 @@ def test_nodered_oled_real_flows_auto_takeover_and_safe_restore(tmp_path: Path, 
     assert after_rs["node-plc-1"]["name"] == "Read Tank Level v2 (User Edited)"
 
     db.close()
+
+
+def test_parse_gpiomon_v1_and_v2_edges() -> None:
+    assert parse_gpiomon_edge("event: FALLING EDGE offset: 4 timestamp: [1734410000.123456789]") == "falling"
+    assert parse_gpiomon_edge("event:  RISING EDGE offset: 4 timestamp: [1734410000.523456789]") == "rising"
+    assert parse_gpiomon_edge("1734410000.123456789\tfalling\tgpiochip0 4") == "falling"
+    assert parse_gpiomon_edge("1734410000.523456789\trising\tgpiochip0 4") == "rising"
+    assert parse_gpiomon_edge("") is None

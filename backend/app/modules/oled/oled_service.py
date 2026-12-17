@@ -801,6 +801,7 @@ class OledService:
             "frames_pushed": self._driver.frames_pushed,
             "last_error": self._driver.last_error,
             "button_running": self.button.running,
+            "button_chip": self.button.active_chip,
             "button_press_count": self.button.press_count,
             "button_last_error": self.button.last_error,
             "active_override": override_out,

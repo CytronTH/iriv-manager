@@ -17,6 +17,14 @@ from app.database import DEFAULT_OLED_CONFIG, Database
 
 OLED_NODE_TYPE_RE = re.compile(r"(oled|ssd1306|sh1106)", re.IGNORECASE)
 OLED_EXEC_CMD_RE = re.compile(r"(oled|ssd1306|sh1106|luma\.oled)", re.IGNORECASE)
+GPIO_IN_NODE_TYPE_RE = re.compile(r"^rpi-gpio(d)?\s+in$|^rpi-gpio-in$|^gpiod?-in$", re.IGNORECASE)
+
+# Standard Raspberry Pi 40-pin header: BCM GPIO -> Physical Board Pin (used by node-red-node-pi-gpio)
+BCM_TO_PHYSICAL_PIN: dict[int, int] = {
+    2: 3, 3: 5, 4: 7, 14: 8, 15: 10, 17: 11, 18: 12, 27: 13, 22: 15,
+    23: 16, 24: 18, 10: 19, 9: 21, 25: 22, 11: 23, 8: 24, 7: 26,
+    5: 29, 6: 31, 12: 32, 13: 33, 19: 35, 16: 36, 26: 37, 20: 38, 21: 40,
+}
 
 
 def _run_cmd(cmd: list[str], timeout: int = 15) -> tuple[int, str, str]:
@@ -74,7 +82,10 @@ class NodeRedOledManager:
         return found
 
     @staticmethod
-    def _extract_oled_nodes(nodes: list[Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    def _extract_oled_nodes(
+        nodes: list[Any],
+        button_gpio_pin: int | None = 4,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         tab_names = {
             str(n.get("id")): str(n.get("label") or n.get("name") or "")
             for n in nodes
@@ -112,7 +123,15 @@ class NodeRedOledManager:
                             hw_hint["height"] = int(str(h_raw))
 
         # Pass 2: Collect all OLED config nodes, nodes referencing them via "display",
-        # any node with oled/ssd1306/sh1106 type, and exec nodes running OLED scripts.
+        # any node with oled/ssd1306/sh1106 type, exec nodes running OLED scripts,
+        # and rpi-gpio in nodes claiming the OLED User Button GPIO (e.g. BCM 4 / Physical Pin 7).
+        button_pin_strs: set[str] = set()
+        if button_gpio_pin is not None:
+            button_pin_strs.add(str(button_gpio_pin))
+            phys = BCM_TO_PHYSICAL_PIN.get(int(button_gpio_pin))
+            if phys is not None:
+                button_pin_strs.add(str(phys))
+
         matched: list[dict[str, Any]] = []
         seen_ids: set[str] = set()
         for node in nodes:
@@ -136,6 +155,11 @@ class NodeRedOledManager:
                 cmd_str = " ".join(str(node.get(k) or "") for k in ("command", "cmd", "addpay")).strip()
                 if OLED_EXEC_CMD_RE.search(cmd_str):
                     reason = "oled_exec"
+            elif button_pin_strs and GPIO_IN_NODE_TYPE_RE.match(ntype.strip()):
+                pin_val = str(node.get("pin") or "").strip()
+                bcm_val = str(node.get("bcm") or "").strip()
+                if pin_val in button_pin_strs or bcm_val == str(button_gpio_pin):
+                    reason = "oled_button_gpio"
 
             if reason:
                 seen_ids.add(nid)
@@ -204,6 +228,9 @@ class NodeRedOledManager:
         rc_svc, out_svc, _ = _run_cmd(["systemctl", "is-active", "nodered.service"], timeout=5)
         svc_active = rc_svc == 0 and out_svc.strip() == "active"
 
+        button_cfg = cfg.get("button") or DEFAULT_OLED_CONFIG["button"]
+        btn_pin = int(button_cfg.get("gpio_pin", 4)) if button_cfg.get("enabled", True) else None
+
         for fpath in flow_files:
             try:
                 nodes = json.loads(fpath.read_text(encoding="utf-8"))
@@ -212,7 +239,7 @@ class NodeRedOledManager:
             except Exception:
                 continue
 
-            matched, hw_hint = self._extract_oled_nodes(nodes)
+            matched, hw_hint = self._extract_oled_nodes(nodes, button_gpio_pin=btn_pin)
             if matched:
                 active_conflict = any(not m["disabled"] for m in matched)
                 return {
@@ -319,6 +346,9 @@ class NodeRedOledManager:
             rc_r, _, _ = _run_cmd(["systemctl", "restart", "nodered.service"], timeout=20)
             restarted = rc_r == 0
 
+        merged_disabled_ids = sorted(
+            set(str(x) for x in (saved_tr.get("disabled_node_ids") or [])) | set(disabled_ids)
+        )
         self._save_takeover_state(
             {
                 "auto_takeover": bool(saved_tr.get("auto_takeover", True)),
@@ -326,7 +356,7 @@ class NodeRedOledManager:
                 "taken_over": True,
                 "flows_path": str(fpath),
                 "backup_path": str(backup_path),
-                "disabled_node_ids": disabled_ids,
+                "disabled_node_ids": merged_disabled_ids,
                 "taken_over_at": datetime.now(timezone.utc).isoformat(),
             }
         )

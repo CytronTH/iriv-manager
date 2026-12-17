@@ -636,28 +636,53 @@ export const OledPage: React.FC<{
             </div>
 
             {/* Virtual Physical Button Simulators */}
-            <div className="pt-2 border-t border-slate-100 flex flex-wrap items-center gap-2">
-              <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
-                <Hand className="w-3.5 h-3.5" />
-                GPIO {status.config.button.gpio_pin}:
-              </span>
-              <button
-                onClick={() => runControl("simulate_button", { press_type: "short" })}
-                disabled={!isAdmin || busy}
-                className="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 text-xs font-semibold cursor-pointer disabled:opacity-50"
-              >
-                {t("oledSimShortPress")}
-              </button>
-              <button
-                onClick={() => runControl("simulate_button", { press_type: "long" })}
-                disabled={!isAdmin || busy}
-                className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-semibold cursor-pointer disabled:opacity-50"
-              >
-                {t("oledSimLongPress")}
-              </button>
-              <span className="text-[11px] text-slate-400 font-mono ml-auto">
-                presses: {status.button_press_count}
-              </span>
+            <div className="pt-2 border-t border-slate-100 space-y-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-[11px] font-semibold text-slate-500 flex items-center gap-1">
+                  <Hand className="w-3.5 h-3.5" />
+                  GPIO {status.config.button.gpio_pin}
+                  {status.button_chip ? ` (${status.button_chip})` : ""}:
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-semibold ${
+                    status.button_running
+                      ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                      : status.mode === "mock"
+                      ? "bg-slate-100 text-slate-600"
+                      : "bg-rose-50 text-rose-700 border border-rose-200"
+                  }`}
+                >
+                  {status.button_running
+                    ? "Listening"
+                    : status.mode === "mock"
+                    ? "Simulated"
+                    : status.config.button.enabled
+                    ? "Stopped"
+                    : "Disabled"}
+                </span>
+                <button
+                  onClick={() => runControl("simulate_button", { press_type: "short" })}
+                  disabled={!isAdmin || busy}
+                  className="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 border border-sky-200 text-sky-800 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {t("oledSimShortPress")}
+                </button>
+                <button
+                  onClick={() => runControl("simulate_button", { press_type: "long" })}
+                  disabled={!isAdmin || busy}
+                  className="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 text-indigo-800 text-xs font-semibold cursor-pointer disabled:opacity-50"
+                >
+                  {t("oledSimLongPress")}
+                </button>
+                <span className="text-[11px] text-slate-400 font-mono ml-auto">
+                  presses: {status.button_press_count}
+                </span>
+              </div>
+              {status.button_last_error && (
+                <div className="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-rose-800 text-[11px] font-mono break-all">
+                  Button error: {status.button_last_error}
+                </div>
+              )}
             </div>
           </div>
         </div>
