@@ -118,6 +118,8 @@ export const OledPage: React.FC<{
         return t("oledPageRemote");
       case "custom_text":
         return t("oledPageCustomText");
+      case "wifi_ap":
+        return t("oledPageWifiAp");
       case "qr_code":
         return t("oledPageQrCode");
       case "logo":
@@ -1004,6 +1006,44 @@ export const OledPage: React.FC<{
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
                   />
                 </div>
+                {wifiAvailable && (
+                  <div className="pt-1 space-y-1.5">
+                    <label className="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        disabled={!isAdmin}
+                        checked={draftConfig.qr_code.show_wifi_password ?? true}
+                        onChange={(e) =>
+                          setDraftConfig({
+                            ...draftConfig,
+                            qr_code: {
+                              ...draftConfig.qr_code,
+                              show_wifi_password: e.target.checked,
+                            },
+                          })
+                        }
+                        className="rounded border-slate-300"
+                      />
+                      <span>{t("oledQrShowWifiPassword")}</span>
+                    </label>
+                    {status.live_wifi_ap?.active && (
+                      <div className="text-[11px] font-mono bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1.5 text-slate-700 flex flex-wrap gap-x-3 gap-y-0.5">
+                        <span className="font-sans text-slate-500">{t("oledLiveWifiApLabel")}:</span>
+                        <span>SSID: <strong>{status.live_wifi_ap.ssid}</strong></span>
+                        <span>
+                          PW:{" "}
+                          <strong>
+                            {!status.live_wifi_ap.password_set
+                              ? "OPEN"
+                              : (draftConfig.qr_code.show_wifi_password ?? true)
+                              ? status.live_wifi_ap.password || "••••••••"
+                              : "••••••••"}
+                          </strong>
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {draftConfig.qr_code.source === "custom" && (
                   <div>
                     <label className="block text-[11px] text-slate-600 mb-1">{t("oledQrCustomContent")}</label>

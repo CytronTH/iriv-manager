@@ -964,6 +964,7 @@ export type OledPageId =
   | "cellular"
   | "remote"
   | "custom_text"
+  | "wifi_ap"
   | "qr_code"
   | "logo";
 
@@ -1005,6 +1006,16 @@ export interface OledQrConfig {
   webui_interface: "wlan0" | "eth0" | "eth1" | "cellular" | "auto";
   custom_content: string;
   label: string;
+  show_wifi_password?: boolean;
+}
+
+export interface LiveWifiApInfo {
+  active: boolean;
+  ssid: string;
+  password?: string;
+  password_set: boolean;
+  ip: string;
+  source: string;
 }
 
 export interface WebUiQrTargets {
@@ -1223,6 +1234,7 @@ export interface OledI2cBusScan {
 export interface OledStatus {
   mode: "hardware" | "mock";
   wifi_available?: boolean;
+  live_wifi_ap?: LiveWifiApInfo;
   state: "ACTIVE" | "DIMMED" | "SLEEPING" | "OFF" | "RELEASED";
   current_page: string;
   driver_ready: boolean;

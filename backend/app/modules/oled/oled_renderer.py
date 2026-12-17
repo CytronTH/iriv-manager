@@ -426,84 +426,22 @@ class OledRenderer:
             draw.text((2, y + idx * step), _truncate(line, 21), fill=1, font=self._font_sm)
         return img
 
-    def render_qr(
+    def _render_qr_panel(
         self,
         width: int,
         height: int,
-        qr_cfg: dict[str, Any],
-        context: dict[str, Any],
+        payload: str,
+        label: str,
+        right_lines: list[str],
+        empty_subline: str = "No QR payload ready",
+        empty_hint: str = "",
     ) -> Image.Image:
-        source = str(qr_cfg.get("source") or "webui")
-        label = str(qr_cfg.get("label") or "").strip()
-        payload = ""
-        subline = ""
-
-        wifi_available = bool(
-            context.get("wifi_available", (context.get("network") or {}).get("wifi_available", True))
-        )
-
-        if source == "webui":
-            iface_sel = str(qr_cfg.get("webui_interface") or "auto")
-            iface_ips = context.get("webui_ips") or {}
-            ip = ""
-            iface_tag = iface_sel
-            if iface_sel == "auto" or (iface_sel == "wlan0" and not wifi_available):
-                candidates = (
-                    (("wlan0", "AP"), ("eth0", "eth0"), ("eth1", "eth1"), ("cellular", "4G"))
-                    if wifi_available
-                    else (("eth0", "eth0"), ("eth1", "eth1"), ("cellular", "4G"))
-                )
-                for cand, tag in candidates:
-                    if iface_ips.get(cand):
-                        ip = str(iface_ips[cand])
-                        iface_tag = tag
-                        break
-            else:
-                ip = str(iface_ips.get(iface_sel) or "")
-                iface_tag = "AP" if iface_sel == "wlan0" else ("4G" if iface_sel == "cellular" else iface_sel)
-
-            port = int(context.get("port") or 8080)
-            if ip:
-                payload = f"http://{ip}:{port}"
-                label = label or f"Web ({iface_tag})"
-                subline = f"{iface_tag} {ip}:{port}"
-            else:
-                payload = ""
-                label = label or f"Web ({iface_tag})"
-                subline = f"No IP on {iface_sel}"
-        elif source == "wifi_ap":
-            if not wifi_available:
-                payload = ""
-                label = label or "Wi-Fi AP"
-                subline = "No Wi-Fi Hardware"
-            else:
-                wifi = context.get("wifi") or {}
-                ssid = str(wifi.get("ap_ssid") or "iriv")
-                pw = str(wifi.get("ap_password") or "")
-                sec = "WPA" if pw else "nopass"
-                payload = f"WIFI:T:{sec};S:{_escape_wifi_qr(ssid)};P:{_escape_wifi_qr(pw)};;"
-                label = label or "Wi-Fi AP"
-                subline = ssid
-        elif source == "remote":
-            url = str((context.get("remote") or {}).get("public_url") or "")
-            payload = url
-            label = label or "Remote URL"
-            subline = "Active" if url else "Tunnel Off"
-        else:
-            payload = str(qr_cfg.get("custom_content") or "").strip()
-            label = label or "QR Code"
-            subline = payload
-
         img, draw = self._new_canvas(width, height)
         if not payload:
             y = self._draw_header(draw, width, height, label or "QR CODE", "N/A")
-            draw.text((2, y + 8), _truncate(subline or "No QR payload ready", 21), fill=1, font=self._font_sm)
-            if source == "remote":
-                draw.text((2, y + 20), "Start Remote Tunnel", fill=1, font=self._font_sm)
-            elif source == "wifi_ap" and not wifi_available:
-                draw.text((2, y + 20), "Use Ethernet Web UI", fill=1, font=self._font_sm)
-            elif source == "webui":
-                draw.text((2, y + 20), "Check Interface IP", fill=1, font=self._font_sm)
+            draw.text((2, y + 8), _truncate(empty_subline, 21), fill=1, font=self._font_sm)
+            if empty_hint and height >= 64:
+                draw.text((2, y + 20), _truncate(empty_hint, 21), fill=1, font=self._font_sm)
             return img
 
         qr = qrcode.QRCode(
@@ -517,12 +455,12 @@ class OledRenderer:
         matrix = qr.get_matrix()
         mat_size = len(matrix)
 
-        max_qr_px = height - 4
+        # Use height - 2 (62px on 128x64) so QR v3 (31x31 incl. border) stays crisp integer 2x2 (62px)
+        max_qr_px = max(16, height - 2)
         scale = max(1, max_qr_px // mat_size)
         qr_px = mat_size * scale
 
-        # If QR matrix itself is larger than display height (e.g. long URL on 128x32), downscale cleanly
-        qr_img = Image.new("1", (mat_size * scale, mat_size * scale), 1)  # White quiet zone
+        qr_img = Image.new("1", (qr_px, qr_px), 1)  # White quiet zone
         qdraw = ImageDraw.Draw(qr_img)
         for r_idx, row in enumerate(matrix):
             for c_idx, val in enumerate(row):
@@ -538,18 +476,212 @@ class OledRenderer:
         y_off = max(0, (height - qr_px) // 2)
         img.paste(qr_img, (2, y_off))
 
-        # Right panel text
-        rx = qr_px + 6
-        avail_w = width - rx - 2
+        # Right panel text (yellow header y=1..13, blue content y=16..62 on 128x64)
+        rx = qr_px + 5
+        avail_w = width - rx - 1
         if avail_w >= 24:
-            chars = max(5, avail_w // 6)
-            draw.text((rx, 4), _truncate(label, chars), fill=1, font=self._font_bold)
-            draw.line([rx, 16, width - 3, 16], fill=1)
-            wrapped = textwrap.wrap(subline, width=chars)[: (3 if height >= 64 else 1)]
-            for idx, ln in enumerate(wrapped):
-                draw.text((rx, 20 + idx * 11), ln, fill=1, font=self._font_sm)
+            # Estimate character budget from actual font metrics
+            try:
+                char_w = max(5.0, float(draw.textlength("M", font=self._font_sm)))
+            except Exception:
+                char_w = 5.5
+            chars = max(5, int(avail_w // char_w))
+            hdr_chars = max(5, int(avail_w // max(5.5, char_w + 0.5)))
+
+            draw.text((rx, 1 if height >= 64 else 0), _truncate(label, hdr_chars), fill=1, font=self._font_bold if height >= 64 else self._font_sm)
+            sep_y = 13 if height >= 64 else 10
+            draw.line([rx, sep_y, width - 2, sep_y], fill=1)
+
+            max_lines = 4 if height >= 64 else 2
+            y_start = 16 if height >= 64 else 12
+            step_y = 11 if height >= 64 else 10
+            for idx, ln in enumerate(right_lines[:max_lines]):
+                draw.text((rx, y_start + idx * step_y), _truncate(ln, chars), fill=1, font=self._font_sm)
 
         return img
+
+    @staticmethod
+    def _resolve_ap_credentials(context: dict[str, Any]) -> tuple[bool, str, str, str]:
+        """Return (ap_active, ssid, password, ap_ip) preferring live NM AP state over saved DB config."""
+        wifi_available = bool(
+            context.get("wifi_available", (context.get("network") or {}).get("wifi_available", True))
+        )
+        if not wifi_available:
+            return False, "", "", ""
+
+        live_ap = context.get("live_wifi_ap") or {}
+        wifi = context.get("wifi") or {}
+        iface_ips = context.get("webui_ips") or {}
+
+        live_active = bool(live_ap.get("active"))
+        cfg_is_ap = str(wifi.get("mode") or "").lower() == "ap"
+        ap_active = live_active or cfg_is_ap
+
+        ssid = str(live_ap.get("ssid") or wifi.get("ap_ssid") or "iriv").strip()
+        pw = str(live_ap.get("password") if live_active else (wifi.get("ap_password") or ""))
+        ap_ip = str(
+            live_ap.get("ip")
+            or iface_ips.get("wlan0")
+            or (wifi.get("ap_dhcp") or {}).get("gateway_ip")
+            or "10.42.0.1"
+        )
+        return ap_active, ssid, pw, ap_ip
+
+    def render_wifi_ap(
+        self,
+        width: int,
+        height: int,
+        qr_cfg: dict[str, Any],
+        context: dict[str, Any],
+    ) -> Image.Image:
+        wifi_available = bool(
+            context.get("wifi_available", (context.get("network") or {}).get("wifi_available", True))
+        )
+        if not wifi_available:
+            return self._render_qr_panel(
+                width,
+                height,
+                payload="",
+                label="Wi-Fi AP",
+                right_lines=[],
+                empty_subline="No Wi-Fi Hardware",
+                empty_hint="Use Ethernet Web UI",
+            )
+
+        ap_active, ssid, pw, ap_ip = self._resolve_ap_credentials(context)
+        if not ap_active:
+            wmode = str((context.get("wifi") or {}).get("mode") or "off").upper()
+            return self._render_qr_panel(
+                width,
+                height,
+                payload="",
+                label="Wi-Fi AP",
+                right_lines=[],
+                empty_subline=f"Wi-Fi Mode: {wmode}",
+                empty_hint="Enable AP in Network",
+            )
+
+        show_pw = bool(qr_cfg.get("show_wifi_password", True))
+        sec = "WPA" if pw else "nopass"
+        payload = f"WIFI:T:{sec};S:{_escape_wifi_qr(ssid)};P:{_escape_wifi_qr(pw)};;"
+        pw_txt = ("OPEN" if not pw else (pw if show_pw else "*" * min(8, len(pw))))
+
+        # Build right-side lines: wrap long SSID (e.g. iriv-a99740e25be10a2b, 21 chars) cleanly without losing chars
+        right_lines: list[str] = []
+        if len(ssid) <= 9:
+            right_lines.append(f"S:{ssid}")
+            right_lines.append(f"P:{pw_txt}" if pw else "OPEN WiFi")
+            right_lines.append(ap_ip)
+            right_lines.append("1.Join WiFi")
+        else:
+            # Header already says "Wi-Fi AP", so use full width across 2 lines (22 chars) for long SSIDs
+            right_lines.append(ssid[:11])
+            right_lines.append(ssid[11:22])
+            right_lines.append(f"P:{pw_txt}" if pw else "OPEN WiFi")
+            right_lines.append(ap_ip)
+
+        return self._render_qr_panel(
+            width,
+            height,
+            payload=payload,
+            label="Wi-Fi AP",
+            right_lines=right_lines,
+        )
+
+    def render_qr(
+        self,
+        width: int,
+        height: int,
+        qr_cfg: dict[str, Any],
+        context: dict[str, Any],
+    ) -> Image.Image:
+        source = str(qr_cfg.get("source") or "webui")
+        if source == "wifi_ap":
+            return self.render_wifi_ap(width, height, qr_cfg, context)
+
+        label = str(qr_cfg.get("label") or "").strip()
+        payload = ""
+        right_lines: list[str] = []
+        empty_subline = ""
+        empty_hint = ""
+
+        wifi_available = bool(
+            context.get("wifi_available", (context.get("network") or {}).get("wifi_available", True))
+        )
+
+        if source == "webui":
+            iface_sel = str(qr_cfg.get("webui_interface") or "auto")
+            iface_ips = context.get("webui_ips") or {}
+            ip = ""
+            iface_tag = iface_sel
+            resolved_iface = iface_sel
+            if iface_sel == "auto" or (iface_sel == "wlan0" and not wifi_available):
+                candidates = (
+                    (("wlan0", "AP"), ("eth0", "eth0"), ("eth1", "eth1"), ("cellular", "4G"))
+                    if wifi_available
+                    else (("eth0", "eth0"), ("eth1", "eth1"), ("cellular", "4G"))
+                )
+                for cand, tag in candidates:
+                    if iface_ips.get(cand):
+                        ip = str(iface_ips[cand])
+                        iface_tag = tag
+                        resolved_iface = cand
+                        break
+            else:
+                ip = str(iface_ips.get(iface_sel) or "")
+                iface_tag = "AP" if iface_sel == "wlan0" else ("4G" if iface_sel == "cellular" else iface_sel)
+
+            port = int(context.get("port") or 8080)
+            if ip:
+                payload = f"http://{ip}:{port}"
+                label = label or f"Web ({iface_tag})"
+                ap_active, ssid, pw, _ = self._resolve_ap_credentials(context)
+                if resolved_iface == "wlan0" and ap_active:
+                    show_pw = bool(qr_cfg.get("show_wifi_password", True))
+                    pw_txt = ("OPEN" if not pw else (pw if show_pw else "*" * min(8, len(pw))))
+                    right_lines = [
+                        ip,
+                        f"Port :{port}",
+                        f"S:{ssid}",
+                        f"P:{pw_txt}" if pw else "OPEN WiFi",
+                    ]
+                else:
+                    right_lines = [
+                        f"[{iface_tag}]",
+                        ip,
+                        f"Port :{port}",
+                        "Scan Web UI",
+                    ]
+            else:
+                payload = ""
+                label = label or f"Web ({iface_tag})"
+                empty_subline = f"No IP on {iface_sel}"
+                empty_hint = "Check Interface IP"
+        elif source == "remote":
+            url = str((context.get("remote") or {}).get("public_url") or "")
+            payload = url
+            label = label or "Remote URL"
+            if url:
+                host = url.replace("https://", "").replace("http://", "")
+                right_lines = ["Active", *textwrap.wrap(host, width=10)[:3]]
+            else:
+                empty_subline = "Tunnel Off"
+                empty_hint = "Start Remote Tunnel"
+        else:
+            payload = str(qr_cfg.get("custom_content") or "").strip()
+            label = label or "QR Code"
+            right_lines = textwrap.wrap(payload, width=10)[:4]
+            empty_subline = "No QR payload ready"
+
+        return self._render_qr_panel(
+            width,
+            height,
+            payload=payload,
+            label=label,
+            right_lines=right_lines,
+            empty_subline=empty_subline,
+            empty_hint=empty_hint,
+        )
 
     def render_override(
         self,

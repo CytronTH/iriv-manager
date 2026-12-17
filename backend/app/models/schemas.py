@@ -476,7 +476,7 @@ class UpdaterRollbackRequest(BaseModel):
 
 
 # ── OLED Display Controller ───────────────────────────────────────────────────
-OLED_PAGE_IDS = ("system", "network", "cellular", "remote", "custom_text", "qr_code", "logo")
+OLED_PAGE_IDS = ("system", "network", "cellular", "remote", "custom_text", "wifi_ap", "qr_code", "logo")
 
 
 class OledHardwareUpdate(BaseModel):
@@ -503,7 +503,7 @@ class OledHardwareUpdate(BaseModel):
 
 
 class OledPageItem(BaseModel):
-    id: Literal["system", "network", "cellular", "remote", "custom_text", "qr_code", "logo"]
+    id: Literal["system", "network", "cellular", "remote", "custom_text", "wifi_ap", "qr_code", "logo"]
     enabled: bool = True
 
 
@@ -541,6 +541,7 @@ class OledQrConfigUpdate(BaseModel):
     webui_interface: Literal["wlan0", "eth0", "eth1", "cellular", "auto"] = "auto"
     custom_content: str = Field(default="", max_length=256)
     label: str = Field(default="Web UI", max_length=32)
+    show_wifi_password: bool = True
 
 
 class OledButtonConfigUpdate(BaseModel):
@@ -596,7 +597,7 @@ class OledControlRequest(BaseModel):
         "test_pattern",
         "simulate_button",
     ]
-    page_id: Literal["system", "network", "cellular", "remote", "custom_text", "qr_code", "logo"] | None = None
+    page_id: Literal["system", "network", "cellular", "remote", "custom_text", "wifi_ap", "qr_code", "logo"] | None = None
     press_type: Literal["short", "long", "shutdown_hold"] | None = None
 
 

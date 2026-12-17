@@ -6,6 +6,8 @@ import asyncio
 import contextlib
 import copy
 import secrets
+import shutil
+import subprocess
 import time
 from typing import Any, Callable
 
@@ -121,13 +123,25 @@ class OledService:
         # Short telemetry cache for cellular status so AT serial isn't polled every 1s
         self._cached_cell_status: dict[str, Any] | None = None
         self._cached_cell_at: float = 0.0
+        # Short cache for live NetworkManager Wi-Fi AP SSID/PSK (10s TTL)
+        self._cached_live_ap: dict[str, Any] | None = None
+        self._cached_live_ap_at: float = 0.0
 
     # ── Config Persistence ────────────────────────────────────────────────
     def get_config(self) -> dict[str, Any]:
         saved = self.db.get_setting("oled", {})
         cfg = _deep_merge(DEFAULT_OLED_CONFIG, saved)
+        dirty = False
+        # Auto-migrate existing saved OLED configs to include the dedicated wifi_ap page before qr_code
+        pages = cfg.get("display", {}).get("pages")
+        if isinstance(pages, list) and not any(isinstance(p, dict) and p.get("id") == "wifi_ap" for p in pages):
+            qr_idx = next((i for i, p in enumerate(pages) if isinstance(p, dict) and p.get("id") == "qr_code"), len(pages))
+            pages.insert(qr_idx, {"id": "wifi_ap", "enabled": True})
+            dirty = True
         if not cfg["push_api"].get("api_key"):
             cfg["push_api"]["api_key"] = f"iriv_oled_{secrets.token_urlsafe(24)}"
+            dirty = True
+        if dirty:
             self.db.set_setting("oled", cfg)
         return cfg
 
@@ -146,7 +160,21 @@ class OledService:
         return I2cOledDriver(bus=bus, address=addr, driver=drv, width=width, height=height, rotation=rotation)
 
     def _enabled_pages(self, cfg: dict[str, Any]) -> list[str]:
-        pages = [p["id"] for p in cfg["display"].get("pages", []) if p.get("enabled")]
+        board_cfg = self.board_network.get_config()
+        wifi_avail = self._is_wifi_available(board_cfg)
+        wifi_cfg = board_cfg.get("wifi") or {}
+        live_ap_active = bool((self._cached_live_ap or {}).get("active"))
+        ap_is_active = wifi_avail and (live_ap_active or str(wifi_cfg.get("mode") or "").lower() == "ap")
+
+        pages: list[str] = []
+        for p in cfg["display"].get("pages", []):
+            if not p.get("enabled"):
+                continue
+            pid = p["id"]
+            # Auto-skip Wi-Fi AP slide in carousel when board has no Wi-Fi or AP mode is off
+            if pid == "wifi_ap" and not ap_is_active:
+                continue
+            pages.append(pid)
         return pages if pages else ["system"]
 
     def _is_released_to_nodered(self, cfg: dict[str, Any]) -> bool:
@@ -309,6 +337,99 @@ class OledService:
             "ips": webui_ips,
         }
 
+    @staticmethod
+    def _read_live_nm_wifi_ap_sync(iface: str = "wlan0") -> dict[str, Any] | None:
+        """Read currently broadcasting Wi-Fi AP SSID and PSK from NetworkManager (handles stock Hotspot too)."""
+        nmcli = shutil.which("nmcli")
+        if not nmcli:
+            return None
+        try:
+            proc = subprocess.run(
+                [nmcli, "-t", "-f", "NAME,TYPE,DEVICE", "connection", "show", "--active"],
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+            if proc.returncode != 0:
+                return None
+            conn_name = ""
+            for line in proc.stdout.splitlines():
+                parts = line.rsplit(":", 2)
+                if len(parts) == 3 and parts[1].strip() == "802-11-wireless" and parts[2].strip() == iface:
+                    conn_name = parts[0].strip()
+                    break
+            if not conn_name:
+                return {"active": False, "ssid": "", "password": "", "connection": ""}
+
+            det = subprocess.run(
+                [
+                    nmcli,
+                    "-s",
+                    "-g",
+                    "802-11-wireless.mode,802-11-wireless.ssid,802-11-wireless-security.psk",
+                    "connection",
+                    "show",
+                    conn_name,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=4,
+            )
+            if det.returncode != 0:
+                return None
+            lines = det.stdout.splitlines()
+            mode = lines[0].strip().lower() if len(lines) > 0 else ""
+            ssid = lines[1].strip() if len(lines) > 1 else ""
+            psk = lines[2].strip() if len(lines) > 2 else ""
+            return {
+                "active": mode == "ap" and bool(ssid),
+                "ssid": ssid,
+                "password": psk,
+                "connection": conn_name,
+            }
+        except Exception:
+            return None
+
+    async def _get_live_wifi_ap(
+        self,
+        board_cfg: dict[str, Any],
+        wifi_available: bool,
+        wlan_ip: str,
+    ) -> dict[str, Any]:
+        wifi_cfg = board_cfg.get("wifi") or {}
+        if not wifi_available:
+            return {"active": False, "ssid": "", "password": "", "ip": "", "source": "none"}
+
+        fallback_active = str(wifi_cfg.get("mode") or "").lower() == "ap"
+        fallback = {
+            "active": fallback_active,
+            "ssid": str(wifi_cfg.get("ap_ssid") or "iriv"),
+            "password": str(wifi_cfg.get("ap_password") or ""),
+            "ip": wlan_ip or str((wifi_cfg.get("ap_dhcp") or {}).get("gateway_ip") or "10.42.0.1"),
+            "source": "config",
+        }
+        if self._mock:
+            return fallback
+
+        now = time.monotonic()
+        if self._cached_live_ap is None or (now - self._cached_live_ap_at) >= 10.0:
+            w_if = str(wifi_cfg.get("interface") or "wlan0")
+            live = await asyncio.to_thread(self._read_live_nm_wifi_ap_sync, w_if)
+            self._cached_live_ap = live
+            self._cached_live_ap_at = now
+
+        live = self._cached_live_ap
+        if live and live.get("active"):
+            return {
+                "active": True,
+                "ssid": str(live.get("ssid") or fallback["ssid"]),
+                "password": str(live.get("password") or ""),
+                "ip": wlan_ip or fallback["ip"],
+                "source": "live_nm",
+                "connection": str(live.get("connection") or ""),
+            }
+        return fallback
+
     async def _collect_telemetry(self, page_id: str, cfg: dict[str, Any]) -> dict[str, Any]:
         now = time.monotonic()
         sys_info = self.system.get_system_info()
@@ -336,6 +457,7 @@ class OledService:
         webui_ips = self._build_webui_ip_map(
             interfaces, board_cfg, str(cell_status.get("cellular_ip") or ""), wifi_available=wifi_avail
         )
+        live_wifi_ap = await self._get_live_wifi_ap(board_cfg, wifi_avail, webui_ips.get("wlan0", ""))
         primary_ip = (
             webui_ips.get("wlan0")
             or webui_ips.get("eth0")
@@ -367,6 +489,7 @@ class OledService:
             "primary_ip": primary_ip,
             "webui_ips": webui_ips,
             "wifi_available": wifi_avail,
+            "live_wifi_ap": live_wifi_ap,
             "port": self.web_port,
             "wifi": board_cfg.get("wifi", {}),
         }
@@ -490,6 +613,9 @@ class OledService:
                 img = self.renderer.render_remote(width, height, ctx["remote"])
             elif page_to_render == "custom_text":
                 img = self.renderer.render_custom_text(width, height, cfg.get("custom_text", {}))
+            elif page_to_render == "wifi_ap":
+                img = self.renderer.render_wifi_ap(width, height, cfg.get("qr_code", {}), ctx)
+                allow_pixel_shift = False
             elif page_to_render == "qr_code":
                 img = self.renderer.render_qr(width, height, cfg.get("qr_code", {}), ctx)
                 allow_pixel_shift = False
@@ -834,6 +960,7 @@ class OledService:
                 "cellular": lambda: self.renderer.render_cellular(w, h, ctx["cellular"]),
                 "remote": lambda: self.renderer.render_remote(w, h, ctx["remote"]),
                 "custom_text": lambda: self.renderer.render_custom_text(w, h, cfg.get("custom_text", {})),
+                "wifi_ap": lambda: self.renderer.render_wifi_ap(w, h, cfg.get("qr_code", {}), ctx),
                 "qr_code": lambda: self.renderer.render_qr(w, h, cfg.get("qr_code", {}), ctx),
                 "logo": lambda: self.renderer.render_logo(w, h, cfg.get("logo")),
             }
@@ -1078,6 +1205,15 @@ class OledService:
         interfaces = await self.network.get_interfaces(net_cfg)
         cell_ip = str((self._cached_cell_status or {}).get("cellular_ip") or "")
         webui_ips = self._build_webui_ip_map(interfaces, board_cfg, cell_ip, wifi_available=wifi_avail)
+        live_wifi_ap = await self._get_live_wifi_ap(board_cfg, wifi_avail, webui_ips.get("wlan0", ""))
+        live_ap_out = {
+            "active": bool(live_wifi_ap.get("active")),
+            "ssid": str(live_wifi_ap.get("ssid") or ""),
+            "password": str(live_wifi_ap.get("password") or "") if include_api_key else "",
+            "password_set": bool(live_wifi_ap.get("password")),
+            "ip": str(live_wifi_ap.get("ip") or ""),
+            "source": str(live_wifi_ap.get("source") or ""),
+        }
         webui_qr_targets = self._resolve_webui_qr_info(
             str(cfg.get("qr_code", {}).get("webui_interface") or "auto"),
             webui_ips,
@@ -1128,6 +1264,7 @@ class OledService:
             "active_alarms": self.alarms.list_active_alarms(),
             "active_override": override_out,
             "wifi_available": wifi_avail,
+            "live_wifi_ap": live_ap_out,
             "webui_qr_targets": webui_qr_targets,
             "nodered": nr_status,
             "config": cfg,

@@ -745,3 +745,85 @@ def test_gpio_consumer_v2_and_buzzer_v2_error_priority(monkeypatch) -> None:
     buz.active_chip = "gpiochip0"
     with pytest.raises(RuntimeError, match="Device or resource busy"):
         buz._set_gpio_sync(True)
+
+
+def test_oled_wifi_ap_page_and_password_visibility(authed_client: TestClient) -> None:
+    """Verify dedicated wifi_ap page, live AP metadata, show/hide password toggle, and non-WiFi carousel auto-skip."""
+    import copy
+
+    st0 = authed_client.get("/api/oled/status").json()
+    page_ids = [p["id"] for p in st0["config"]["display"]["pages"]]
+    assert "wifi_ap" in page_ids
+    assert page_ids.index("wifi_ap") < page_ids.index("qr_code")
+    assert st0["config"]["qr_code"]["show_wifi_password"] is True
+    assert st0["live_wifi_ap"]["active"] is True
+    assert st0["live_wifi_ap"]["ssid"] == "iriv"
+    assert st0["live_wifi_ap"]["password"] == "iriv1234"
+
+    # Jump to dedicated wifi_ap page -> renders valid QR + credentials PNG
+    go_ap = authed_client.post("/api/oled/control", json={"action": "goto_page", "page_id": "wifi_ap"})
+    assert go_ap.status_code == 200
+    assert go_ap.json()["ok"] is True
+    png_ap_clear = authed_client.get("/api/oled/preview.png").content
+    assert png_ap_clear[:8] == b"\x89PNG\r\n\x1a\n"
+
+    # Toggle show_wifi_password -> False changes rendered image (masks password)
+    cfg = copy.deepcopy(st0["config"])
+    cfg["qr_code"]["show_wifi_password"] = False
+    upd = authed_client.put("/api/oled/config", json={"qr_code": cfg["qr_code"]})
+    assert upd.status_code == 200
+    authed_client.post("/api/oled/control", json={"action": "goto_page", "page_id": "wifi_ap"})
+    png_ap_masked = authed_client.get("/api/oled/preview.png").content
+    assert png_ap_masked[:8] == b"\x89PNG\r\n\x1a\n"
+    assert png_ap_masked != png_ap_clear
+
+    # On non-WiFi board, carousel auto-skips wifi_ap cleanly
+    container = authed_client.app.state.container
+    container.board_network._mock_wifi_available = False
+    try:
+        enabled = container.oled._enabled_pages(container.oled.get_config())
+        assert "wifi_ap" not in enabled
+    finally:
+        container.board_network._mock_wifi_available = True
+
+
+def test_oled_wifi_ap_long_ssid_and_live_nm_reader(monkeypatch) -> None:
+    """Verify long stock SSID (iriv-a99740e25be10a2b) renders crisp integer-scaled QR and live NM reader parses Hotspot."""
+    import subprocess
+    from app.modules.oled.oled_renderer import OledRenderer
+    from app.modules.oled import oled_service as svc_mod
+
+    renderer = OledRenderer()
+    ctx = {
+        "wifi_available": True,
+        "wifi": {"mode": "ap", "ap_ssid": "iriv", "ap_password": "iriv1234", "ap_dhcp": {"gateway_ip": "10.42.0.1"}},
+        "live_wifi_ap": {
+            "active": True,
+            "ssid": "iriv-a99740e25be10a2b",
+            "password": "iriv1234",
+            "ip": "10.42.0.1",
+            "source": "live_nm",
+        },
+        "webui_ips": {"wlan0": "10.42.0.1", "eth0": "10.10.10.57"},
+        "port": 8080,
+    }
+    img_ap = renderer.render_wifi_ap(128, 64, {"show_wifi_password": True}, ctx)
+    assert img_ap.size == (128, 64)
+    img_web = renderer.render_qr(128, 64, {"source": "webui", "webui_interface": "auto", "label": "Web UI", "show_wifi_password": True}, ctx)
+    assert img_web.size == (128, 64)
+
+    # Test _read_live_nm_wifi_ap_sync parses active Hotspot-2
+    monkeypatch.setattr(svc_mod.shutil, "which", lambda name: "/usr/bin/nmcli" if name == "nmcli" else None)
+
+    def fake_nm(cmd, **kw):
+        if "--active" in cmd:
+            return subprocess.CompletedProcess(cmd, 0, stdout="Hotspot-2:802-11-wireless:wlan0\nWired connection 1:802-3-ethernet:eth0\n", stderr="")
+        return subprocess.CompletedProcess(cmd, 0, stdout="ap\niriv-a99740e25be10a2b\niriv1234\n", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_nm)
+    live = svc_mod.OledService._read_live_nm_wifi_ap_sync("wlan0")
+    assert live is not None
+    assert live["active"] is True
+    assert live["ssid"] == "iriv-a99740e25be10a2b"
+    assert live["password"] == "iriv1234"
+

@@ -216,6 +216,7 @@ DEFAULT_OLED_CONFIG: dict[str, Any] = {
             {"id": "cellular", "enabled": True},
             {"id": "remote", "enabled": True},
             {"id": "custom_text", "enabled": False},
+            {"id": "wifi_ap", "enabled": True},
             {"id": "qr_code", "enabled": True},
             {"id": "logo", "enabled": False},
         ],
@@ -229,6 +230,7 @@ DEFAULT_OLED_CONFIG: dict[str, Any] = {
         "webui_interface": "auto",  # "auto" (wlan0 -> eth0 -> eth1 -> cellular) | "wlan0" | "eth0" | "eth1" | "cellular"
         "custom_content": "",
         "label": "Web UI",
+        "show_wifi_password": True,
     },
     "logo": {
         "has_custom_logo": False,

@@ -1056,6 +1056,7 @@ class NetworkManagerAdapter:
                 "message": msg_ip,
             }
 
+        self._apply_cellular_dns_sync(qmi_net.get("dns", []), cfg)
         self._sync_eth_metric_sync(cfg.get("eth_interface", "eth0"), eth_metric)
         return {
             "ok": True,
@@ -1169,6 +1170,7 @@ class NetworkManagerAdapter:
                 "message": msg_ip,
             }
 
+        self._apply_cellular_dns_sync(mbim_net.get("dns", []), cfg)
         self._sync_eth_metric_sync(cfg.get("eth_interface", "eth0"), eth_metric)
         return {
             "ok": True,
@@ -1181,6 +1183,49 @@ class NetworkManagerAdapter:
             "dns": mbim_net.get("dns", []),
             "message": f"Connected MBIM on {iface} ({ip_addr}/{prefix}, gw={gateway or 'none'}, metric={cell_metric})",
         }
+
+    @staticmethod
+    def _apply_cellular_dns_sync(
+        carrier_dns: list[str],
+        cfg: dict[str, Any],
+        resolv_path: Path | None = None,
+    ) -> list[str]:
+        """Ensure QMI/MBIM carrier or configured DNS servers are present in /etc/resolv.conf."""
+        target = resolv_path or Path("/etc/resolv.conf")
+        desired: list[str] = []
+        for candidate in (
+            *(carrier_dns or []),
+            str(cfg.get("dns_primary") or "").strip(),
+            str(cfg.get("dns_secondary") or "").strip(),
+        ):
+            if not candidate or candidate in desired:
+                continue
+            try:
+                ipaddress.ip_address(candidate)
+                desired.append(candidate)
+            except ValueError:
+                continue
+        if not desired:
+            desired = ["8.8.8.8", "1.1.1.1"]
+
+        try:
+            existing_text = target.read_text(encoding="utf-8", errors="ignore") if target.exists() else ""
+            existing_ns: set[str] = set()
+            for line in existing_text.splitlines():
+                parts = line.strip().split()
+                if len(parts) >= 2 and parts[0] == "nameserver":
+                    existing_ns.add(parts[1])
+
+            missing = [ns for ns in desired if ns not in existing_ns]
+            if not missing:
+                return desired
+
+            prefix = "" if (not existing_text or existing_text.endswith("\n")) else "\n"
+            addition = "".join(f"nameserver {ns}\n" for ns in missing)
+            target.write_text(existing_text + prefix + addition, encoding="utf-8")
+        except Exception:
+            pass
+        return desired
 
     def _apply_linux_network_sync(
         self,
