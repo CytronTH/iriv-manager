@@ -43,6 +43,10 @@ class AppConfig:
     gpio_chip: str = "gpiochip0"
     gpio_pin: int = 6
     gpio_pulse_seconds: float = 3.0
+    oled_i2c_bus: int = 1
+    oled_i2c_address: str = "0x3c"
+    oled_driver: str = "ssd1306"
+    oled_button_pin: int = 4
 
 
 def load_config() -> AppConfig:
@@ -61,4 +65,8 @@ def load_config() -> AppConfig:
         gpio_chip=_env("IRIVM_GPIO_CHIP", "PICM_GPIO_CHIP", "gpiochip0"),
         gpio_pin=int(_env("IRIVM_GPIO_PIN", "PICM_GPIO_PIN", "6")),
         gpio_pulse_seconds=float(_env("IRIVM_GPIO_PULSE_SEC", "PICM_GPIO_PULSE_SEC", "3.0")),
+        oled_i2c_bus=int(_env("IRIVM_OLED_I2C_BUS", "PICM_OLED_I2C_BUS", "1")),
+        oled_i2c_address=_env("IRIVM_OLED_I2C_ADDR", "PICM_OLED_I2C_ADDR", "0x3c").strip().lower(),
+        oled_driver=_env("IRIVM_OLED_DRIVER", "PICM_OLED_DRIVER", "ssd1306").strip().lower(),
+        oled_button_pin=int(_env("IRIVM_OLED_BUTTON_PIN", "PICM_OLED_BUTTON_PIN", "4")),
     )

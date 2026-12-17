@@ -354,6 +354,16 @@ export interface ModuleOverviewItem {
     remaining_seconds?: number;
     cloudflared_installed?: boolean;
     active_terminals?: number;
+    current_page?: string;
+    driver?: string;
+    i2c_bus?: number;
+    i2c_address?: string;
+    resolution?: string;
+    driver_ready?: boolean;
+    nodered_taken_over?: boolean;
+    nodered_conflict?: boolean;
+    preview_data_url?: string;
+    preview_theme?: "cyan" | "white" | "yellow_blue";
   };
 }
 
@@ -403,6 +413,84 @@ export interface SimulatorState {
   apn: string;
   pdp_active: boolean;
   reboot_count: number;
+}
+
+export interface UpdaterBuildInfo {
+  version: string;
+  commit_sha: string;
+  commit_short: string;
+  branch: string;
+  channel: string;
+  repo: string;
+  installed_at: string | null;
+  updated_via: string;
+}
+
+export interface UpdaterConfig {
+  enabled: boolean;
+  check_interval_hours: number;
+  auto_install: boolean;
+  maintenance_window: string;
+  channel: "release" | "branch";
+  branch: string;
+  github_repo: string;
+}
+
+export interface UpdaterLatestInfo {
+  channel: "release" | "branch";
+  version: string;
+  tag: string;
+  target: string;
+  commit_sha: string;
+  commit_short: string;
+  published_at: string | null;
+  release_notes: string;
+  html_url: string;
+  tarball_url: string;
+  sha256: string;
+}
+
+export interface UpdaterJobStatus {
+  action: "none" | "update" | "rollback";
+  state: "idle" | "running" | "succeeded" | "failed" | "rolled_back";
+  phase: string;
+  progress: number;
+  message: string;
+  error: string;
+  from_version: string;
+  to_version: string;
+  channel: string;
+  target: string;
+  backup_id: string;
+  started_at: string | null;
+  finished_at: string | null;
+}
+
+export interface UpdaterBackupItem {
+  id: string;
+  version: string;
+  commit_sha: string;
+  commit_short: string;
+  created_at: string | null;
+  before_updating_to?: string;
+  has_db_backup?: boolean;
+}
+
+export interface UpdaterStatus {
+  mode: "hardware" | "mock";
+  current: UpdaterBuildInfo;
+  config: UpdaterConfig;
+  update_available: boolean;
+  latest: UpdaterLatestInfo | null;
+  last_check_at: string | null;
+  last_check_error: string;
+  check_note: string;
+  job: UpdaterJobStatus;
+  backups: UpdaterBackupItem[];
+  updater_ready: boolean;
+  systemd_run_available: boolean;
+  update_script_path: string;
+  scheduler_running: boolean;
 }
 
 export class ApiError extends Error {
@@ -660,4 +748,259 @@ export const api = {
     request<{ ok: boolean; message: string }>("/api/remote/config/token", {
       method: "DELETE",
     }),
+
+  // System Auto-Updater
+  getHealth: () =>
+    request<{ app: string; status: string; version: string; commit: string; mode: string }>("/api/health"),
+  getUpdaterStatus: () => request<UpdaterStatus>("/api/updater/status"),
+  checkUpdatesNow: () => request<UpdaterStatus>("/api/updater/check", { method: "POST" }),
+  updateUpdaterConfig: (payload: Partial<UpdaterConfig>) =>
+    request<{ ok: boolean; message: string; data: UpdaterConfig }>("/api/updater/config", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  applyUpdateNow: (force = false) =>
+    request<UpdaterStatus>("/api/updater/apply", {
+      method: "POST",
+      body: JSON.stringify({ force }),
+    }),
+  rollbackVersion: (backup_id: string, restore_db = false) =>
+    request<UpdaterStatus>("/api/updater/rollback", {
+      method: "POST",
+      body: JSON.stringify({ backup_id, restore_db }),
+    }),
+  getUpdaterLogs: (tail = 200) =>
+    request<{ lines: string[]; count: number }>(`/api/updater/logs?tail=${tail}`),
+
+  // OLED Display Controller
+  getOledStatus: () => request<OledStatus>("/api/oled/status"),
+  updateOledConfig: (payload: Partial<OledConfigPatch>) =>
+    request<{ ok: boolean; message: string; data: { config: OledConfig } }>("/api/oled/config", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  updateOledHardware: (payload: OledHardwareConfig) =>
+    request<{ ok: boolean; message: string; data: { hardware: OledHardwareConfig } }>("/api/oled/hardware", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  scanOledI2c: () =>
+    request<{ ok: boolean; buses: OledI2cBusScan[] }>("/api/oled/hardware/scan", {
+      method: "POST",
+    }),
+  controlOled: (payload: {
+    action:
+      | "power_on"
+      | "power_off"
+      | "wake"
+      | "sleep"
+      | "next_page"
+      | "prev_page"
+      | "goto_page"
+      | "test_pattern"
+      | "simulate_button";
+    page_id?: OledPageId;
+    press_type?: "short" | "long";
+  }) =>
+    request<{ ok: boolean; message: string; data: Record<string, unknown> }>("/api/oled/control", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  uploadOledLogo: (payload: { image_b64: string; threshold: number; dither: boolean; invert: boolean }) =>
+    request<{ ok: boolean; message: string; data: { logo: OledLogoConfig } }>("/api/oled/logo", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  deleteOledLogo: () =>
+    request<{ ok: boolean; message: string }>("/api/oled/logo", {
+      method: "DELETE",
+    }),
+  takeoverNodeRedOled: () =>
+    request<{ ok: boolean; message: string; data: Record<string, unknown> }>("/api/oled/nodered/takeover", {
+      method: "POST",
+    }),
+  restoreNodeRedOled: () =>
+    request<{ ok: boolean; message: string; data: Record<string, unknown> }>("/api/oled/nodered/restore", {
+      method: "POST",
+    }),
+  pushOledMessage: (payload: {
+    title: string;
+    message?: string;
+    lines?: string[];
+    ttl_seconds?: number;
+    priority?: "normal" | "alert";
+    wake_screen?: boolean;
+  }) =>
+    request<{ ok: boolean; message: string; data: Record<string, unknown> }>("/api/oled/push", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  clearOledPush: () =>
+    request<{ ok: boolean; message: string }>("/api/oled/push", {
+      method: "DELETE",
+    }),
+  regenerateOledApiKey: () =>
+    request<{ ok: boolean; message: string; data: { api_key: string } }>("/api/oled/push-api/regenerate-key", {
+      method: "POST",
+    }),
 };
+
+export type OledPageId =
+  | "system"
+  | "network"
+  | "cellular"
+  | "remote"
+  | "custom_text"
+  | "qr_code"
+  | "logo";
+
+export interface OledHardwareConfig {
+  i2c_bus: number;
+  i2c_address: string;
+  driver: "ssd1306" | "sh1106";
+  width: 128;
+  height: 32 | 64;
+  rotation: 0 | 180;
+}
+
+export interface OledPageItem {
+  id: OledPageId;
+  enabled: boolean;
+}
+
+export interface OledDisplayConfig {
+  contrast: number;
+  invert: boolean;
+  preview_theme: "cyan" | "white" | "yellow_blue";
+  dim_after_seconds: number;
+  dim_contrast: number;
+  sleep_after_seconds: number;
+  pixel_shift: boolean;
+  splash_enabled: boolean;
+  splash_seconds: number;
+  cycle_seconds: number;
+  pages: OledPageItem[];
+}
+
+export interface OledCustomTextConfig {
+  title: string;
+  lines: string[];
+}
+
+export interface OledQrConfig {
+  source: "webui" | "wifi_ap" | "remote" | "custom";
+  custom_content: string;
+  label: string;
+}
+
+export interface OledLogoConfig {
+  has_custom_logo: boolean;
+  threshold: number;
+  dither: boolean;
+  invert: boolean;
+  image_b64: string;
+}
+
+export interface OledButtonConfig {
+  enabled: boolean;
+  gpio_chip: string;
+  gpio_pin: number;
+  active_low: boolean;
+  long_press_ms: number;
+  short_press_action: "next_page" | "wake_only";
+  long_press_action: "toggle_power" | "show_qr" | "show_network";
+}
+
+export interface OledPushApiConfig {
+  enabled: boolean;
+  api_key: string;
+  allow_localhost_no_key: boolean;
+  default_ttl_seconds: number;
+}
+
+export interface OledNodeRedNodeMatch {
+  id: string;
+  type: string;
+  name: string;
+  tab_name: string;
+  reason: string;
+  disabled: boolean;
+}
+
+export interface OledNodeRedStatus {
+  detected: boolean;
+  active_conflict: boolean;
+  taken_over: boolean;
+  released_to_nodered: boolean;
+  auto_takeover: boolean;
+  flows_path: string;
+  backup_path: string;
+  nodered_service_active: boolean;
+  detected_hw_hint: Record<string, unknown>;
+  matched_nodes: OledNodeRedNodeMatch[];
+}
+
+export interface OledConfig {
+  enabled: boolean;
+  power_on: boolean;
+  hardware: OledHardwareConfig;
+  display: OledDisplayConfig;
+  custom_text: OledCustomTextConfig;
+  qr_code: OledQrConfig;
+  logo: OledLogoConfig;
+  button: OledButtonConfig;
+  push_api: OledPushApiConfig;
+  nodered_takeover: {
+    auto_takeover: boolean;
+    released_to_nodered: boolean;
+    taken_over: boolean;
+    flows_path: string;
+    backup_path: string;
+    disabled_node_ids: string[];
+    taken_over_at: string | null;
+  };
+}
+
+export interface OledConfigPatch {
+  enabled: boolean;
+  power_on: boolean;
+  display: OledDisplayConfig;
+  custom_text: OledCustomTextConfig;
+  qr_code: OledQrConfig;
+  button: OledButtonConfig;
+  push_api: Omit<OledPushApiConfig, "api_key">;
+  auto_takeover: boolean;
+}
+
+export interface OledOverrideState {
+  title: string;
+  lines: string[];
+  priority: "normal" | "alert";
+  remaining_seconds: number;
+  ttl_seconds: number;
+  source: string;
+}
+
+export interface OledI2cBusScan {
+  bus: number;
+  device_path: string;
+  devices: { address: string; decimal: number; label: string; is_oled: boolean }[];
+  error: string;
+}
+
+export interface OledStatus {
+  mode: "hardware" | "mock";
+  state: "ACTIVE" | "DIMMED" | "SLEEPING" | "OFF" | "RELEASED";
+  current_page: string;
+  driver_ready: boolean;
+  driver_name: string;
+  frames_pushed: number;
+  last_error: string;
+  button_running: boolean;
+  button_press_count: number;
+  button_last_error: string;
+  active_override: OledOverrideState | null;
+  nodered: OledNodeRedStatus;
+  config: OledConfig;
+  preview_data_url: string;
+}

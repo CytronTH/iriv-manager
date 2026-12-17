@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends
 
 from app.api.deps import AppContainer, get_container, get_current_user
 from app.models.schemas import GenericActionResponse, HardwareSettingsUpdate
+from app.version import APP_VERSION
 
 router = APIRouter(prefix="/api/system", tags=["system"])
 
@@ -21,6 +22,7 @@ async def get_system_overview(
     cell_status = await container.modem.get_full_status()
     wd_status = container.watchdog.get_status()
     remote_status = container.tunnel.get_status(include_passcode=False)
+    oled_status = await container.oled.get_status(include_api_key=False)
 
     modules = [
         {
@@ -57,11 +59,29 @@ async def get_system_overview(
                 "active_terminals": container.terminal.active_count,
             },
         },
+        {
+            "id": "oled",
+            "name": "OLED Display",
+            "enabled": bool(oled_status["config"].get("enabled", True)),
+            "status": oled_status["state"],
+            "summary": {
+                "current_page": oled_status["current_page"],
+                "driver": oled_status["driver_name"].upper(),
+                "i2c_bus": oled_status["config"]["hardware"]["i2c_bus"],
+                "i2c_address": oled_status["config"]["hardware"]["i2c_address"],
+                "resolution": f"{oled_status['config']['hardware']['width']}x{oled_status['config']['hardware']['height']}",
+                "driver_ready": oled_status["driver_ready"],
+                "nodered_taken_over": oled_status["nodered"]["taken_over"],
+                "nodered_conflict": oled_status["nodered"]["active_conflict"],
+                "preview_data_url": oled_status["preview_data_url"],
+                "preview_theme": oled_status["config"]["display"]["preview_theme"],
+            },
+        },
     ]
 
     return {
         "app": "IRIV Manager",
-        "version": "1.0.0",
+        "version": container.updater.get_current_info()["version"] or APP_VERSION,
         "mode": container.config.mode,
         "system": sys_info,
         "modules": modules,

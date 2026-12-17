@@ -15,9 +15,11 @@ from app.modules.cellular.gpio_power import GpioPowerController
 from app.modules.cellular.modem_service import ModemService
 from app.modules.cellular.network_manager import NetworkManagerAdapter
 from app.modules.cellular.watchdog_service import WatchdogService
+from app.modules.oled.oled_service import OledService
 from app.modules.remote.terminal_service import WebTerminalManager
 from app.modules.remote.tunnel_service import CloudflareTunnelService
 from app.modules.system.system_service import SystemService
+from app.modules.updater.updater_service import UpdaterService
 
 
 @dataclass
@@ -32,6 +34,8 @@ class AppContainer:
     watchdog: WatchdogService
     tunnel: CloudflareTunnelService
     terminal: WebTerminalManager
+    updater: UpdaterService
+    oled: OledService
     rate_limiter: LoginRateLimiter
 
 

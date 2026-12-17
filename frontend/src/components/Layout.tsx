@@ -16,12 +16,15 @@ import {
   Cloud,
   TerminalSquare,
   Power,
+  DownloadCloud,
+  Monitor,
 } from "lucide-react";
 import { useI18n } from "../i18n";
-import type { RemoteStatus, UserInfo } from "../api/client";
+import type { RemoteStatus, UpdaterStatus, UserInfo } from "../api/client";
 
 export type PageId =
   | "overview"
+  | "oled"
   | "dashboard"
   | "sim"
   | "network"
@@ -38,6 +41,7 @@ interface LayoutProps {
   onLogout: () => void;
   remoteStatus: RemoteStatus | null;
   onQuickStopRemote: () => void;
+  updaterStatus: UpdaterStatus | null;
   children: React.ReactNode;
 }
 
@@ -53,15 +57,20 @@ export const Layout: React.FC<LayoutProps> = ({
   onLogout,
   remoteStatus,
   onQuickStopRemote,
+  updaterStatus,
   children,
 }) => {
   const { lang, setLang, t } = useI18n();
   const [mobileOpen, setMobileOpen] = useState(false);
+  const [updateBannerDismissed, setUpdateBannerDismissed] = useState(false);
 
   const navGroups: NavGroup[] = [
     {
       title: t("groupPlatform"),
-      items: [{ id: "overview", label: t("navOverview"), icon: Server }],
+      items: [
+        { id: "overview", label: t("navOverview"), icon: Server },
+        { id: "oled", label: t("navOled"), icon: Monitor },
+      ],
     },
     {
       title: t("groupCellular"),
@@ -116,6 +125,9 @@ export const Layout: React.FC<LayoutProps> = ({
                   <span className="truncate flex-1 text-left">{item.label}</span>
                   {item.id === "remote" && remoteStatus?.state === "running" && (
                     <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                  )}
+                  {item.id === "settings" && updaterStatus?.update_available && (
+                    <span className="w-2 h-2 rounded-full bg-sky-400 animate-pulse shrink-0" />
                   )}
                 </button>
               );
@@ -259,6 +271,37 @@ export const Layout: React.FC<LayoutProps> = ({
               </div>
             </div>
           )}
+          {updaterStatus?.update_available &&
+            updaterStatus.latest &&
+            !updateBannerDismissed &&
+            activePage !== "settings" && (
+              <div className="mb-5 flex flex-wrap items-center justify-between gap-3 px-4 py-3 rounded-xl bg-sky-50 border border-sky-200 text-sky-950 text-xs sm:text-sm shadow-xs">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <DownloadCloud className="w-4 h-4 text-sky-600 shrink-0" />
+                  <span className="font-semibold">{t("updaterBannerAvailable")}:</span>
+                  <span className="font-mono font-bold text-sky-800">
+                    {updaterStatus.latest.channel === "release"
+                      ? `v${updaterStatus.latest.version.replace(/^v/, "")}`
+                      : updaterStatus.latest.version}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    onClick={() => onSelectPage("settings")}
+                    className="text-xs font-semibold px-3 py-1 rounded-lg bg-sky-600 hover:bg-sky-700 text-white cursor-pointer"
+                  >
+                    {t("updaterBannerAction")}
+                  </button>
+                  <button
+                    onClick={() => setUpdateBannerDismissed(true)}
+                    className="p-1 text-sky-700 hover:text-sky-950 cursor-pointer"
+                    aria-label="Dismiss"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
           {user.must_change_password && user.role === "admin" && activePage !== "settings" && (
             <div className="mb-5 flex items-center justify-between gap-3 px-4 py-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-sm">
               <div className="flex items-center gap-2">

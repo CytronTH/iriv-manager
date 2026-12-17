@@ -1,0 +1,343 @@
+"""Automated tests for the IRIV Manager OLED Display Controller module."""
+
+from __future__ import annotations
+
+import base64
+import io
+import json
+import time
+from pathlib import Path
+
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from app.database import Database
+from app.modules.oled import nodered_oled as nodered_oled_mod
+from app.modules.oled.nodered_oled import NodeRedOledManager
+from app.modules.oled.oled_driver import pack_image_to_pages
+
+
+def _make_sample_png_b64(width: int = 64, height: int = 64) -> str:
+    img = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+    for y in range(10, height - 10):
+        for x in range(10, width - 10):
+            img.putpixel((x, y), (20, 20, 20, 255))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def test_oled_status_preview_and_overview(authed_client: TestClient) -> None:
+    st_resp = authed_client.get("/api/oled/status")
+    assert st_resp.status_code == 200
+    st = st_resp.json()
+    assert st["mode"] == "mock"
+    assert st["state"] == "ACTIVE"
+    assert st["driver_ready"] is True
+    assert st["config"]["hardware"]["i2c_bus"] == 1
+    assert st["config"]["hardware"]["i2c_address"] == "0x3c"
+    assert st["config"]["hardware"]["driver"] == "ssd1306"
+    assert st["config"]["push_api"]["api_key"].startswith("iriv_oled_")
+    assert st["preview_data_url"].startswith("data:image/png;base64,")
+
+    png_resp = authed_client.get("/api/oled/preview.png")
+    assert png_resp.status_code == 200
+    assert png_resp.headers["content-type"] == "image/png"
+    with Image.open(io.BytesIO(png_resp.content)) as im:
+        assert im.size == (128, 64)
+
+    ov_resp = authed_client.get("/api/system/overview")
+    assert ov_resp.status_code == 200
+    modules = {m["id"]: m for m in ov_resp.json()["modules"]}
+    assert "oled" in modules
+    assert modules["oled"]["status"] == "ACTIVE"
+    assert modules["oled"]["summary"]["resolution"] == "128x64"
+
+
+def test_oled_hardware_reconfig_and_i2c_scan(authed_client: TestClient) -> None:
+    scan_resp = authed_client.post("/api/oled/hardware/scan")
+    assert scan_resp.status_code == 200
+    buses = scan_resp.json()["buses"]
+    assert any(
+        b["bus"] == 1 and any(d["address"] == "0x3c" and d["is_oled"] for d in b["devices"])
+        for b in buses
+    )
+
+    # Invalid hex address must fail validation
+    bad_resp = authed_client.put(
+        "/api/oled/hardware",
+        json={"i2c_bus": 1, "i2c_address": "0x99", "driver": "ssd1306", "width": 128, "height": 64, "rotation": 0},
+    )
+    assert bad_resp.status_code == 422
+
+    # Switch to SH1106 128x32 rotated 180 deg
+    ok_resp = authed_client.put(
+        "/api/oled/hardware",
+        json={"i2c_bus": 1, "i2c_address": "0x3d", "driver": "sh1106", "width": 128, "height": 32, "rotation": 180},
+    )
+    assert ok_resp.status_code == 200
+    assert ok_resp.json()["data"]["hardware"]["driver"] == "sh1106"
+
+    png_resp = authed_client.get("/api/oled/preview.png")
+    with Image.open(io.BytesIO(png_resp.content)) as im:
+        assert im.size == (128, 32)
+        packed = pack_image_to_pages(im, 128, 32)
+        assert len(packed) == 128 * 4
+
+
+def test_oled_pages_qr_sources_and_controls(authed_client: TestClient) -> None:
+    # Jump through every built-in page
+    for page_id in ("system", "network", "cellular", "remote", "custom_text", "qr_code", "logo"):
+        resp = authed_client.post("/api/oled/control", json={"action": "goto_page", "page_id": page_id})
+        assert resp.status_code == 200
+        assert resp.json()["ok"] is True
+        st = authed_client.get("/api/oled/status").json()
+        assert st["current_page"] == page_id
+
+    # Exercise all QR payload sources
+    for qr_source in ("webui", "wifi_ap", "remote", "custom"):
+        upd = authed_client.put(
+            "/api/oled/config",
+            json={
+                "qr_code": {
+                    "source": qr_source,
+                    "custom_content": "https://cytron.io/iriv",
+                    "label": f"QR {qr_source}",
+                }
+            },
+        )
+        assert upd.status_code == 200
+        go = authed_client.post("/api/oled/control", json={"action": "goto_page", "page_id": "qr_code"})
+        assert go.status_code == 200
+
+    # Test pattern, prev/next, power off/on
+    assert authed_client.post("/api/oled/control", json={"action": "test_pattern"}).json()["ok"] is True
+    assert authed_client.get("/api/oled/status").json()["current_page"] == "test_pattern"
+
+    assert authed_client.post("/api/oled/control", json={"action": "next_page"}).json()["ok"] is True
+    assert authed_client.post("/api/oled/control", json={"action": "prev_page"}).json()["ok"] is True
+
+    assert authed_client.post("/api/oled/control", json={"action": "power_off"}).json()["ok"] is True
+    assert authed_client.get("/api/oled/status").json()["state"] == "OFF"
+
+    assert authed_client.post("/api/oled/control", json={"action": "power_on"}).json()["ok"] is True
+    assert authed_client.get("/api/oled/status").json()["state"] == "ACTIVE"
+
+
+def test_oled_logo_upload_and_delete(authed_client: TestClient) -> None:
+    sample_b64 = _make_sample_png_b64()
+    up = authed_client.post(
+        "/api/oled/logo",
+        json={"image_b64": sample_b64, "threshold": 120, "dither": True, "invert": False},
+    )
+    assert up.status_code == 200
+    logo = up.json()["data"]["logo"]
+    assert logo["has_custom_logo"] is True
+    assert len(logo["image_b64"]) > 20
+
+    # Verify stored logo is 128x64 PNG
+    raw = base64.b64decode(logo["image_b64"])
+    with Image.open(io.BytesIO(raw)) as im:
+        assert im.size == (128, 64)
+
+    # Display logo page
+    go = authed_client.post("/api/oled/control", json={"action": "goto_page", "page_id": "logo"})
+    assert go.status_code == 200
+
+    # Delete / reset logo
+    dl = authed_client.delete("/api/oled/logo")
+    assert dl.status_code == 200
+    st = authed_client.get("/api/oled/status").json()
+    assert st["config"]["logo"]["has_custom_logo"] is False
+
+
+def test_oled_burn_in_and_virtual_button(authed_client: TestClient) -> None:
+    oled_svc = authed_client.app.state.container.oled
+    now = time.monotonic()
+
+    # Initially ACTIVE
+    assert oled_svc.evaluate_power_state(now) == "ACTIVE"
+    # After dim_after_seconds (default 60s) -> DIMMED
+    assert oled_svc.evaluate_power_state(now + 65) == "DIMMED"
+    # After sleep_after_seconds (default 300s) -> SLEEPING
+    assert oled_svc.evaluate_power_state(now + 305) == "SLEEPING"
+
+    # Put to sleep via control API, then wake with simulated short press
+    assert authed_client.post("/api/oled/control", json={"action": "sleep"}).status_code == 200
+    assert authed_client.get("/api/oled/status").json()["state"] == "SLEEPING"
+
+    btn_short = authed_client.post(
+        "/api/oled/control",
+        json={"action": "simulate_button", "press_type": "short"},
+    )
+    assert btn_short.status_code == 200
+    assert authed_client.get("/api/oled/status").json()["state"] == "ACTIVE"
+
+    # Long press toggles power OFF -> ON
+    authed_client.post("/api/oled/control", json={"action": "simulate_button", "press_type": "long"})
+    assert authed_client.get("/api/oled/status").json()["state"] == "OFF"
+
+    authed_client.post("/api/oled/control", json={"action": "simulate_button", "press_type": "long"})
+    assert authed_client.get("/api/oled/status").json()["state"] == "ACTIVE"
+
+
+def test_oled_push_api_auth_ttl_and_key_rotation(authed_client: TestClient) -> None:
+    st = authed_client.get("/api/oled/status").json()
+    api_key = st["config"]["push_api"]["api_key"]
+
+    # Create unauthenticated client against same app to test X-API-Key auth
+    unauth = TestClient(authed_client.app)
+
+    # Missing key -> 401
+    r_no_key = unauth.post("/api/oled/push", json={"title": "TEST", "message": "Hello"})
+    assert r_no_key.status_code == 401
+
+    # Wrong key -> 401
+    r_bad_key = unauth.post(
+        "/api/oled/push",
+        headers={"X-API-Key": "wrong-key"},
+        json={"title": "TEST", "message": "Hello"},
+    )
+    assert r_bad_key.status_code == 401
+
+    # Put OLED to sleep first, then send Alert with valid key -> wakes screen!
+    authed_client.post("/api/oled/control", json={"action": "sleep"})
+    assert authed_client.get("/api/oled/status").json()["state"] == "SLEEPING"
+
+    r_ok = unauth.post(
+        "/api/oled/push",
+        headers={"X-API-Key": api_key},
+        json={"title": "PLC ALARM", "message": "Pump 1 Fault\nCheck Valve", "priority": "alert", "ttl_seconds": 30},
+    )
+    assert r_ok.status_code == 200
+    st_after = authed_client.get("/api/oled/status").json()
+    assert st_after["state"] == "ACTIVE"
+    assert st_after["current_page"] == "override"
+    assert st_after["active_override"]["title"] == "PLC ALARM"
+    assert st_after["active_override"]["priority"] == "alert"
+
+    # Clear override via API key
+    r_clr = unauth.delete("/api/oled/push", headers={"X-API-Key": api_key})
+    assert r_clr.status_code == 200
+    assert authed_client.get("/api/oled/status").json()["active_override"] is None
+
+    # Regenerate API key -> old key rejected, new key accepted
+    regen = authed_client.post("/api/oled/push-api/regenerate-key")
+    assert regen.status_code == 200
+    new_key = regen.json()["data"]["api_key"]
+    assert new_key != api_key
+
+    assert unauth.post(
+        "/api/oled/push",
+        headers={"X-API-Key": api_key},
+        json={"title": "OLD", "message": "Should fail"},
+    ).status_code == 401
+
+    assert unauth.post(
+        "/api/oled/push",
+        headers={"X-API-Key": new_key},
+        json={"title": "NEW", "message": "Works!"},
+    ).status_code == 200
+
+    # Disabling Push API rejects API key with 403
+    authed_client.put(
+        "/api/oled/config",
+        json={"push_api": {"enabled": False, "allow_localhost_no_key": False, "default_ttl_seconds": 15}},
+    )
+    assert unauth.post(
+        "/api/oled/push",
+        headers={"X-API-Key": new_key},
+        json={"title": "BLOCKED", "message": "Disabled"},
+    ).status_code == 403
+
+
+def test_oled_api_nodered_restore_and_takeover(authed_client: TestClient) -> None:
+    # Auto-takeover runs on startup in mock mode -> starts taken over & ACTIVE
+    st0 = authed_client.get("/api/oled/status").json()
+    assert st0["nodered"]["taken_over"] is True
+    assert st0["state"] == "ACTIVE"
+
+    # Restore hands control back to Node-RED -> state becomes RELEASED
+    res_restore = authed_client.post("/api/oled/nodered/restore")
+    assert res_restore.status_code == 200
+    assert res_restore.json()["ok"] is True
+
+    st1 = authed_client.get("/api/oled/status").json()
+    assert st1["state"] == "RELEASED"
+    assert st1["nodered"]["released_to_nodered"] is True
+
+    # Control actions refused while released to Node-RED
+    ctrl_blocked = authed_client.post("/api/oled/control", json={"action": "next_page"})
+    assert ctrl_blocked.json()["ok"] is False
+
+    # Take over again -> resumes ACTIVE control
+    res_takeover = authed_client.post("/api/oled/nodered/takeover")
+    assert res_takeover.status_code == 200
+    assert res_takeover.json()["ok"] is True
+
+    st2 = authed_client.get("/api/oled/status").json()
+    assert st2["state"] == "ACTIVE"
+    assert st2["nodered"]["taken_over"] is True
+    assert st2["nodered"]["released_to_nodered"] is False
+
+
+def test_nodered_oled_real_flows_auto_takeover_and_safe_restore(tmp_path: Path, monkeypatch) -> None:
+    """Verify NodeRedOledManager edits ONLY OLED nodes, preserves PLC flows, backs up, and restores safely."""
+    monkeypatch.setattr(nodered_oled_mod, "_run_cmd", lambda cmd, timeout=15: (0, "active", ""))
+
+    db = Database(tmp_path / "nr_oled_test.db")
+    db.init_schema()
+
+    flows_file = tmp_path / "flows.json"
+    sample_flows = [
+        {"id": "tab-oled", "type": "tab", "label": "OLED"},
+        {"id": "tab-plc", "type": "tab", "label": "PLC"},
+        {"id": "cfg-oled-1", "type": "oled-config", "name": "IRIV OLED", "i2cBus": "1", "address": "3c", "width": "128", "height": "64"},
+        {"id": "node-str-1", "type": "String", "z": "tab-oled", "name": "Draw IP", "display": "cfg-oled-1"},
+        {"id": "node-clr-1", "type": "Clear", "z": "tab-oled", "name": "Clear", "display": "cfg-oled-1"},
+        {"id": "node-exec-1", "type": "exec", "z": "tab-oled", "name": "Legacy OLED Py", "command": "python3 /opt/oled_status.py"},
+        {"id": "node-plc-1", "type": "modbus-read", "z": "tab-plc", "name": "Read Tank Level"},
+    ]
+    flows_file.write_text(json.dumps(sample_flows, indent=2), encoding="utf-8")
+
+    mgr = NodeRedOledManager(db=db, mode="hardware", nodered_search_globs=[str(flows_file)])
+    info = mgr.inspect()
+    assert info["detected"] is True
+    assert info["active_conflict"] is True
+    assert info["detected_hw_hint"]["i2c_bus"] == 1
+    assert info["detected_hw_hint"]["i2c_address"] == "0x3c"
+    matched_ids = {m["id"] for m in info["matched_nodes"]}
+    assert matched_ids == {"cfg-oled-1", "node-str-1", "node-clr-1", "node-exec-1"}
+    assert "node-plc-1" not in matched_ids
+
+    # Auto-takeover disables only OLED nodes and creates timestamped backup
+    res_to = mgr.takeover_sync(is_auto=True)
+    assert res_to["ok"] is True
+    assert res_to["status"]["taken_over"] is True
+    assert res_to["status"]["active_conflict"] is False
+    backup_path = Path(res_to["status"]["backup_path"])
+    assert backup_path.is_file()
+
+    after_to = {n["id"]: n for n in json.loads(flows_file.read_text(encoding="utf-8"))}
+    for oid in matched_ids:
+        assert after_to[oid].get("d") is True
+    assert after_to["node-plc-1"].get("d") is not True
+
+    # Simulate user editing their PLC flow AFTER takeover
+    edited_flows = json.loads(flows_file.read_text(encoding="utf-8"))
+    for n in edited_flows:
+        if n["id"] == "node-plc-1":
+            n["name"] = "Read Tank Level v2 (User Edited)"
+    flows_file.write_text(json.dumps(edited_flows, indent=2), encoding="utf-8")
+
+    # Restore re-enables OLED nodes WITHOUT losing the user's PLC edit!
+    res_rs = mgr.restore_sync()
+    assert res_rs["ok"] is True
+    assert res_rs["status"]["released_to_nodered"] is True
+
+    after_rs = {n["id"]: n for n in json.loads(flows_file.read_text(encoding="utf-8"))}
+    for oid in matched_ids:
+        assert after_rs[oid].get("d") is False
+    assert after_rs["node-plc-1"]["name"] == "Read Tank Level v2 (User Edited)"
+
+    db.close()

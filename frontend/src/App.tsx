@@ -1,11 +1,12 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { api, type RemoteStatus, type UserInfo } from "./api/client";
+import { api, type RemoteStatus, type UpdaterStatus, type UserInfo } from "./api/client";
 import { Layout, type PageId } from "./components/Layout";
 import { ToastContainer, type ToastItem } from "./components/Toast";
 import { ConsolePage } from "./pages/ConsolePage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
 import { NetworkPage } from "./pages/NetworkPage";
+import { OledPage } from "./pages/OledPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { RemoteSupportPage } from "./pages/RemoteSupportPage";
 import { SettingsPage } from "./pages/SettingsPage";
@@ -19,6 +20,7 @@ export default function App() {
   const [page, setPage] = useState<PageId>("overview");
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const [remoteStatus, setRemoteStatus] = useState<RemoteStatus | null>(null);
+  const [updaterStatus, setUpdaterStatus] = useState<UpdaterStatus | null>(null);
 
   const notify = useCallback((type: "success" | "error" | "warn", message: string) => {
     const id = Date.now() + Math.random();
@@ -39,6 +41,7 @@ export default function App() {
     } catch {
       setUser(null);
       setRemoteStatus(null);
+      setUpdaterStatus(null);
     } finally {
       setCheckingAuth(false);
     }
@@ -66,6 +69,21 @@ export default function App() {
     return () => clearInterval(timer);
   }, [user, pollRemoteStatus]);
 
+  useEffect(() => {
+    if (!user) return;
+    const pollUpdater = async () => {
+      try {
+        const st = await api.getUpdaterStatus();
+        setUpdaterStatus(st);
+      } catch {
+        // ignore transient errors
+      }
+    };
+    pollUpdater();
+    const timer = setInterval(pollUpdater, 60000);
+    return () => clearInterval(timer);
+  }, [user]);
+
   const handleQuickStopRemote = async () => {
     try {
       const st = await api.stopTunnel();
@@ -87,6 +105,7 @@ export default function App() {
     }
     setUser(null);
     setRemoteStatus(null);
+    setUpdaterStatus(null);
     setPage("overview");
   };
 
@@ -116,8 +135,10 @@ export default function App() {
         onLogout={handleLogout}
         remoteStatus={remoteStatus}
         onQuickStopRemote={handleQuickStopRemote}
+        updaterStatus={updaterStatus}
       >
         {page === "overview" && <OverviewPage onNavigate={setPage} notify={notify} />}
+        {page === "oled" && <OledPage user={user} notify={notify} />}
         {page === "dashboard" && <DashboardPage onNavigate={setPage} notify={notify} />}
         {page === "sim" && <SimApnPage notify={notify} />}
         {page === "network" && <NetworkPage notify={notify} />}
@@ -133,7 +154,13 @@ export default function App() {
         )}
         {page === "terminal" && <WebTerminalPage notify={notify} />}
         {page === "settings" && (
-          <SettingsPage onPasswordChanged={checkAuth} notify={notify} />
+          <SettingsPage
+            user={user}
+            remoteStatus={remoteStatus}
+            onUpdaterStatusChange={setUpdaterStatus}
+            onPasswordChanged={checkAuth}
+            notify={notify}
+          />
         )}
       </Layout>
       <ToastContainer toasts={toasts} onDismiss={dismissToast} />

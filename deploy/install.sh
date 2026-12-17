@@ -33,10 +33,10 @@ if [[ "${EUID}" -ne 0 ]]; then
   exit 1
 fi
 
-echo "=== [1/7] Installing system packages (python3-venv, gpiod, libqmi-utils, libmbim-utils, dnsmasq-base, iptables, curl) ==="
+echo "=== [1/7] Installing system packages (python3-venv, gpiod, i2c-tools, libqmi-utils, libmbim-utils, dnsmasq-base, iptables, curl) ==="
 apt-get update --allow-releaseinfo-change -y || apt-get update -y || true
 MISSING_PKGS=()
-for pkg in python3 python3-venv python3-pip gpiod libqmi-utils libmbim-utils dnsmasq-base iptables curl; do
+for pkg in python3 python3-venv python3-pip gpiod i2c-tools libqmi-utils libmbim-utils dnsmasq-base iptables curl; do
   if ! dpkg -s "${pkg}" >/dev/null 2>&1; then
     MISSING_PKGS+=("${pkg}")
   fi
@@ -92,7 +92,22 @@ if [[ -n "${BOOT_CFG}" ]]; then
   else
     echo "GPIO 6 power-on already configured in ${BOOT_CFG}"
   fi
+
+  if ! grep -qE "^dtparam=i2c_arm=on" "${BOOT_CFG}"; then
+    echo "" >> "${BOOT_CFG}"
+    echo "# Enable I2C-1 bus for IRIV OLED Display" >> "${BOOT_CFG}"
+    echo "dtparam=i2c_arm=on" >> "${BOOT_CFG}"
+    echo "Added dtparam=i2c_arm=on to ${BOOT_CFG}"
+  else
+    echo "I2C ARM bus already enabled in ${BOOT_CFG}"
+  fi
 fi
+
+mkdir -p /etc/modules-load.d
+if [[ ! -f /etc/modules-load.d/iriv-i2c.conf ]]; then
+  echo "i2c-dev" > /etc/modules-load.d/iriv-i2c.conf
+fi
+modprobe i2c-dev 2>/dev/null || true
 
 DETECTED_GPIO_CHIP="gpiochip0"
 if command -v gpiodetect >/dev/null 2>&1; then
@@ -115,11 +130,36 @@ udevadm control --reload-rules || true
 udevadm trigger || true
 
 echo "=== [5/7] Copying application files to ${INSTALL_DIR} ==="
-mkdir -p "${INSTALL_DIR}"
+mkdir -p "${INSTALL_DIR}" "${INSTALL_DIR}/deploy" "${INSTALL_DIR}/backups"
 rm -rf "${INSTALL_DIR}/backend"
 cp -r "${SRC_DIR}/backend" "${INSTALL_DIR}/backend"
+if [[ -f "${SRC_DIR}/deploy/update.sh" ]]; then
+  cp "${SRC_DIR}/deploy/update.sh" "${INSTALL_DIR}/deploy/update.sh"
+  chmod +x "${INSTALL_DIR}/deploy/update.sh"
+fi
 mkdir -p "${INSTALL_DIR}/data"
 mkdir -p /var/lib/iriv-manager
+
+GIT_COMMIT=""
+GIT_BRANCH="${IRIVM_REPO_BRANCH:-main}"
+if command -v git >/dev/null 2>&1 && [[ -d "${SRC_DIR}/.git" ]]; then
+  GIT_COMMIT="$(git -C "${SRC_DIR}" rev-parse HEAD 2>/dev/null || true)"
+  GIT_BRANCH="$(git -C "${SRC_DIR}" rev-parse --abbrev-ref HEAD 2>/dev/null || echo "${GIT_BRANCH}")"
+fi
+python3 - "${INSTALL_DIR}/backend/BUILD_INFO.json" "${GIT_COMMIT}" "${GIT_BRANCH}" <<'PY' || true
+import json, sys
+from datetime import datetime, timezone
+path, sha, branch = sys.argv[1:]
+with open(path, "w", encoding="utf-8") as f:
+    json.dump({
+        "commit_sha": sha,
+        "branch": branch,
+        "channel": "release",
+        "repo": "CytronTH/iriv-manager",
+        "installed_at": datetime.now(timezone.utc).isoformat(),
+        "updated_via": "install.sh",
+    }, f, indent=2)
+PY
 
 if [[ ! -f "${INSTALL_DIR}/backend/static/index.html" ]]; then
   echo "WARNING: Prebuilt frontend static bundle not found at backend/static/index.html."

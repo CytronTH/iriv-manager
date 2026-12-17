@@ -30,11 +30,16 @@ from app.modules.cellular.routers import (
     watchdog as cellular_watchdog,
 )
 from app.modules.cellular.watchdog_service import WatchdogService
+from app.modules.oled import router as oled_router
+from app.modules.oled.oled_service import OledService
 from app.modules.remote import router as remote_router
 from app.modules.remote.terminal_service import WebTerminalManager
 from app.modules.remote.tunnel_service import CloudflareTunnelService
 from app.modules.system import router as system_router
 from app.modules.system.system_service import SystemService
+from app.modules.updater import router as updater_router
+from app.modules.updater.updater_service import UpdaterService
+from app.version import APP_VERSION
 
 
 def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> FastAPI:
@@ -74,6 +79,19 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
         mode=cfg.mode,
         on_session_ended=terminal_mgr.revoke_support_sessions,
     )
+    updater_svc = UpdaterService(db=db, mode=cfg.mode)
+    oled_svc = OledService(
+        db=db,
+        system=system_svc,
+        network=network_mgr,
+        board_network=board_network_svc,
+        modem=modem_svc,
+        watchdog=watchdog_svc,
+        tunnel=tunnel_svc,
+        terminal=terminal_mgr,
+        web_port=cfg.port,
+        mode=cfg.mode,
+    )
     rate_limiter = LoginRateLimiter(max_attempts=5, window_seconds=300)
 
     container = AppContainer(
@@ -87,18 +105,24 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
         watchdog=watchdog_svc,
         tunnel=tunnel_svc,
         terminal=terminal_mgr,
+        updater=updater_svc,
+        oled=oled_svc,
         rate_limiter=rate_limiter,
     )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
-        db.add_log("INFO", "SYSTEM", f"IRIV Manager started (mode={cfg.mode})")
+        db.add_log("INFO", "SYSTEM", f"IRIV Manager v{APP_VERSION} started (mode={cfg.mode})")
         await board_network_svc.restore_saved_state()
+        await oled_svc.start(start_loop=start_watchdog)
         if start_watchdog:
             watchdog_svc.start()
+            updater_svc.start()
         try:
             yield
         finally:
+            await oled_svc.stop()
+            await updater_svc.stop()
             await tunnel_svc.stop(reason="IRIV Manager shutting down")
             await terminal_mgr.close_all()
             await watchdog_svc.stop()
@@ -108,7 +132,7 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
 
     app = FastAPI(
         title="IRIV Manager",
-        version="1.0.0",
+        version=APP_VERSION,
         description="Industrial Management Platform for Cytron IRIV PiControl (with Cellular Manager module)",
         lifespan=lifespan,
     )
@@ -124,11 +148,19 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
 
     @app.get("/api/health", tags=["platform"])
     async def health(c: AppContainer = Depends(get_container)) -> dict[str, Any]:
-        return {"app": "IRIV Manager", "status": "ok", "mode": c.config.mode}
+        cur = c.updater.get_current_info()
+        return {
+            "app": "IRIV Manager",
+            "status": "ok",
+            "version": cur["version"],
+            "commit": cur["commit_short"],
+            "mode": c.config.mode,
+        }
 
     # Platform & System routers
     app.include_router(auth.router)
     app.include_router(system_router.router)
+    app.include_router(updater_router.router)
 
     # Feature Module: Cellular Manager routers (/api/cellular/*)
     app.include_router(cellular_status.router)
@@ -141,6 +173,9 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
 
     # Feature Module: Remote Support & Web Terminal (/api/remote/*)
     app.include_router(remote_router.router)
+
+    # Feature Module: OLED Display Controller (/api/oled/*)
+    app.include_router(oled_router.router)
 
     # Serve bundled React SPA if built
     static_dir: Path = cfg.static_dir

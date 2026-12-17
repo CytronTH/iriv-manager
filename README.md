@@ -36,6 +36,14 @@
   - Terminal จริงในเบราว์เซอร์ (`xterm.js` + Linux PTY ผ่าน WebSocket) ใช้งานได้ทั้งผ่าน LAN และผ่าน Cloudflare Tunnel
   - มาพร้อมปุ่มคำสั่งตรวจสอบด่วนสำหรับ IRIV PiControl (`uname`, `ip a/r`, `lsusb`, `nmcli`, `systemctl status`, `journalctl`) และ Simulator Shell เมื่อทดสอบบน Windows/macOS
 
+### 4. System Auto-Updater (`/api/updater/*`)
+- **Web-based 1-Click Update & Scheduled Auto-Update**:
+  - รองรับทั้ง **GitHub Releases (`Stable`)** พร้อมแสดง Release Notes / ตรวจสอบ `SHA256SUMS` และโหมดติดตาม **Branch `main`**
+  - ตรวจสอบเวอร์ชันใหม่อัตโนมัติเบื้องหลังพร้อมแถบแจ้งเตือนบนหน้าเว็บ และเลือกเปิด **Scheduled Auto-Install** เฉพาะช่วง Maintenance Window (เช่น `03:00` น.) ได้
+- **Safety & Auto-Rollback**:
+  - รันสคริปต์อัปเดตแยก cgroup ผ่าน `systemd-run` (`deploy/update.sh`), สำรองไฟล์แอปและฐานข้อมูล SQLite อัตโนมัติก่อนติดตั้ง และตรวจสอบ `/api/health` หลังรีสตาร์ต (หากไม่ผ่านจะ Rollback กลับเวอร์ชันเดิมให้อัตโนมัติ)
+  - รองรับการกด **Rollback** กลับเวอร์ชันก่อนหน้าจากหน้า Settings และรองรับ Mock Mode บน Windows/macOS สำหรับทดสอบ flow การอัปเดตครบขั้นตอน
+
 ---
 
 ## การติดตั้งบน IRIV PiControl (Raspberry Pi OS)

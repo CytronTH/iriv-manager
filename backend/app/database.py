@@ -188,6 +188,90 @@ DEFAULT_BOARD_NETWORK_CONFIG: dict[str, Any] = {
     },
 }
 
+DEFAULT_OLED_CONFIG: dict[str, Any] = {
+    "enabled": True,
+    "power_on": True,
+    "hardware": {
+        "i2c_bus": 1,
+        "i2c_address": "0x3c",
+        "driver": "ssd1306",  # "ssd1306" | "sh1106"
+        "width": 128,
+        "height": 64,  # 64 | 32
+        "rotation": 0,  # 0 | 180
+    },
+    "display": {
+        "contrast": 200,
+        "invert": False,
+        "preview_theme": "yellow_blue",  # "cyan" | "white" | "yellow_blue"
+        "dim_after_seconds": 60,
+        "dim_contrast": 20,
+        "sleep_after_seconds": 300,
+        "pixel_shift": True,
+        "splash_enabled": True,
+        "splash_seconds": 4,
+        "cycle_seconds": 5,
+        "pages": [
+            {"id": "system", "enabled": True},
+            {"id": "network", "enabled": True},
+            {"id": "cellular", "enabled": True},
+            {"id": "remote", "enabled": True},
+            {"id": "custom_text", "enabled": False},
+            {"id": "qr_code", "enabled": False},
+            {"id": "logo", "enabled": False},
+        ],
+    },
+    "custom_text": {
+        "title": "IRIV PiControl",
+        "lines": ["Site: Factory-01", "IRIV Manager Ready", ""],
+    },
+    "qr_code": {
+        "source": "webui",  # "webui" | "wifi_ap" | "remote" | "custom"
+        "custom_content": "",
+        "label": "Scan Web UI",
+    },
+    "logo": {
+        "has_custom_logo": False,
+        "threshold": 128,
+        "dither": False,
+        "invert": False,
+        "image_b64": "",
+    },
+    "button": {
+        "enabled": True,
+        "gpio_chip": "auto",
+        "gpio_pin": 4,
+        "active_low": True,
+        "long_press_ms": 1500,
+        "short_press_action": "next_page",  # "next_page" | "wake_only"
+        "long_press_action": "toggle_power",  # "toggle_power" | "show_qr" | "show_network"
+    },
+    "push_api": {
+        "enabled": True,
+        "api_key": "",
+        "allow_localhost_no_key": False,
+        "default_ttl_seconds": 15,
+    },
+    "nodered_takeover": {
+        "auto_takeover": True,
+        "released_to_nodered": False,
+        "taken_over": False,
+        "flows_path": "",
+        "backup_path": "",
+        "disabled_node_ids": [],
+        "taken_over_at": None,
+    },
+}
+
+DEFAULT_UPDATER_CONFIG: dict[str, Any] = {
+    "enabled": True,
+    "check_interval_hours": 6,
+    "auto_install": False,
+    "maintenance_window": "03:00",
+    "channel": "release",  # "release" | "branch"
+    "branch": "main",
+    "github_repo": "CytronTH/iriv-manager",
+}
+
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -325,6 +409,20 @@ class Database:
                 cur.execute(
                     "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
                     ("board_network", json.dumps(DEFAULT_BOARD_NETWORK_CONFIG), now),
+                )
+
+            if cur.execute("SELECT key FROM settings WHERE key = 'oled'").fetchone() is None:
+                seeded_oled = json.loads(json.dumps(DEFAULT_OLED_CONFIG))
+                seeded_oled["push_api"]["api_key"] = f"iriv_oled_{secrets.token_urlsafe(24)}"
+                cur.execute(
+                    "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    ("oled", json.dumps(seeded_oled), now),
+                )
+
+            if cur.execute("SELECT key FROM settings WHERE key = 'updater'").fetchone() is None:
+                cur.execute(
+                    "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    ("updater", json.dumps(DEFAULT_UPDATER_CONFIG), now),
                 )
 
             # Seed Thai carrier presets if empty

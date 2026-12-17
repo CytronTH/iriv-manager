@@ -1,12 +1,23 @@
 import React, { useCallback, useEffect, useState } from "react";
 import { Cpu, Lock, Save } from "lucide-react";
-import { api, type DetectedPort, type HardwareSettings } from "../api/client";
+import {
+  api,
+  type DetectedPort,
+  type HardwareSettings,
+  type RemoteStatus,
+  type UpdaterStatus,
+  type UserInfo,
+} from "../api/client";
+import { SystemUpdateCard } from "../components/SystemUpdateCard";
 import { useI18n } from "../i18n";
 
 export const SettingsPage: React.FC<{
+  user: UserInfo;
+  remoteStatus: RemoteStatus | null;
+  onUpdaterStatusChange?: (status: UpdaterStatus) => void;
   onPasswordChanged: () => void;
   notify: (type: "success" | "error" | "warn", msg: string) => void;
-}> = ({ onPasswordChanged, notify }) => {
+}> = ({ user, remoteStatus, onUpdaterStatusChange, onPasswordChanged, notify }) => {
   const { t } = useI18n();
   const [hw, setHw] = useState<HardwareSettings | null>(null);
   const [activePort, setActivePort] = useState("");
@@ -78,6 +89,14 @@ export const SettingsPage: React.FC<{
 
   return (
     <div className="space-y-6">
+      {/* System Auto-Updater */}
+      <SystemUpdateCard
+        user={user}
+        remoteStatus={remoteStatus}
+        onUpdaterStatusChange={onUpdaterStatusChange}
+        notify={notify}
+      />
+
       {/* Hardware & GPIO Settings */}
       <form
         onSubmit={handleSaveHw}

@@ -13,9 +13,11 @@ import {
   Boxes,
   Cloud,
   TerminalSquare,
+  Monitor,
 } from "lucide-react";
 import { api, type SystemOverview } from "../api/client";
 import type { PageId } from "../components/Layout";
+import { OledPreviewCanvas } from "../components/OledPreviewCanvas";
 import { SimulatorBar } from "../components/SimulatorBar";
 import { useI18n } from "../i18n";
 
@@ -67,6 +69,7 @@ export const OverviewPage: React.FC<{
   const { system, modules } = overview;
   const cellularMod = modules.find((m) => m.id === "cellular");
   const remoteMod = modules.find((m) => m.id === "remote");
+  const oledMod = modules.find((m) => m.id === "oled");
   const tempPct = system.temperature_c !== null ? Math.min(100, Math.round((system.temperature_c / 85) * 100)) : 0;
 
   return (
@@ -348,6 +351,77 @@ export const OverviewPage: React.FC<{
                   {t("remoteOpenTerminalBtn")}
                 </button>
               </div>
+            </div>
+          )}
+
+          {/* OLED Display Module Card */}
+          {oledMod && (
+            <div className="lg:col-span-12 bg-white rounded-2xl border border-slate-200 p-5 sm:p-6 shadow-xs flex flex-col md:flex-row md:items-center md:justify-between gap-5">
+              <div className="space-y-3 flex-1 min-w-0">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-3">
+                    <div className="w-10 h-10 rounded-xl bg-indigo-50 border border-indigo-200 text-indigo-600 flex items-center justify-center">
+                      <Monitor className="w-5 h-5" />
+                    </div>
+                    <div>
+                      <h4 className="font-bold text-slate-900">OLED Display</h4>
+                      <p className="text-xs text-slate-500 font-mono">
+                        {oledMod.summary.driver || "SSD1306"} · {oledMod.summary.resolution || "128x64"} · i2c-
+                        {oledMod.summary.i2c_bus ?? 1} @ {oledMod.summary.i2c_address || "0x3c"}
+                      </p>
+                    </div>
+                  </div>
+                  <span
+                    className={`inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-semibold border ${
+                      oledMod.status === "ACTIVE"
+                        ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                        : oledMod.status === "DIMMED"
+                        ? "bg-amber-50 text-amber-800 border-amber-200"
+                        : "bg-slate-100 text-slate-700 border-slate-200"
+                    }`}
+                  >
+                    <span
+                      className={`w-2 h-2 rounded-full ${
+                        oledMod.status === "ACTIVE"
+                          ? "bg-emerald-500"
+                          : oledMod.status === "DIMMED"
+                          ? "bg-amber-500"
+                          : "bg-slate-400"
+                      }`}
+                    />
+                    {oledMod.status}
+                  </span>
+                </div>
+
+                <p className="text-xs text-slate-600">{t("oledModuleDesc")}</p>
+
+                <div className="flex flex-wrap items-center gap-3 pt-1">
+                  <button
+                    onClick={() => onNavigate("oled")}
+                    className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-semibold cursor-pointer"
+                  >
+                    {t("oledOpenModuleBtn")}
+                    <ArrowRight className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="text-xs font-mono text-slate-500">
+                    Page: <strong className="text-slate-800 uppercase">{oledMod.summary.current_page || "system"}</strong>
+                  </span>
+                </div>
+              </div>
+
+              {oledMod.summary.preview_data_url && (
+                <div className="shrink-0 self-center">
+                  <OledPreviewCanvas
+                    previewDataUrl={oledMod.summary.preview_data_url}
+                    width={128}
+                    height={oledMod.summary.resolution === "128x32" ? 32 : 64}
+                    theme={oledMod.summary.preview_theme || "yellow_blue"}
+                    state={oledMod.status as "ACTIVE" | "DIMMED" | "SLEEPING" | "OFF" | "RELEASED"}
+                    scale={2}
+                    compact
+                  />
+                </div>
+              )}
             </div>
           )}
 

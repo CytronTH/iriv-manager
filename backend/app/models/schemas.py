@@ -455,6 +455,160 @@ class RemoteConfigUpdate(BaseModel):
     named_hostname_hint: str | None = Field(default=None, max_length=256)
 
 
+# ── System Auto-Updater ───────────────────────────────────────────────────────
+class UpdaterConfigUpdate(BaseModel):
+    enabled: bool | None = None
+    check_interval_hours: int | None = Field(default=None, ge=1, le=168)
+    auto_install: bool | None = None
+    maintenance_window: str | None = Field(default=None, pattern=r"^([01]\d|2[0-3]):([0-5]\d)$")
+    channel: Literal["release", "branch"] | None = None
+    branch: str | None = Field(default=None, min_length=1, max_length=80)
+    github_repo: str | None = Field(default=None, min_length=3, max_length=160)
+
+
+class UpdaterApplyRequest(BaseModel):
+    force: bool = False
+
+
+class UpdaterRollbackRequest(BaseModel):
+    backup_id: str = Field(min_length=1, max_length=120, pattern=r"^[a-zA-Z0-9._-]+$")
+    restore_db: bool = False
+
+
+# ── OLED Display Controller ───────────────────────────────────────────────────
+OLED_PAGE_IDS = ("system", "network", "cellular", "remote", "custom_text", "qr_code", "logo")
+
+
+class OledHardwareUpdate(BaseModel):
+    i2c_bus: int = Field(default=1, ge=0, le=15)
+    i2c_address: str = Field(default="0x3c", min_length=2, max_length=6)
+    driver: Literal["ssd1306", "sh1106"] = "ssd1306"
+    width: Literal[128] = 128
+    height: Literal[32, 64] = 64
+    rotation: Literal[0, 180] = 0
+
+    @field_validator("i2c_address")
+    @classmethod
+    def validate_i2c_address(cls, v: str) -> str:
+        s = v.strip().lower()
+        if not s.startswith("0x"):
+            s = f"0x{s}"
+        try:
+            addr = int(s, 16)
+        except ValueError as exc:
+            raise ValueError("I2C address must be a valid hex byte like 0x3c or 0x3d") from exc
+        if not (0x03 <= addr <= 0x77):
+            raise ValueError("I2C address must be between 0x03 and 0x77")
+        return f"0x{addr:02x}"
+
+
+class OledPageItem(BaseModel):
+    id: Literal["system", "network", "cellular", "remote", "custom_text", "qr_code", "logo"]
+    enabled: bool = True
+
+
+class OledDisplayConfigUpdate(BaseModel):
+    contrast: int = Field(default=200, ge=0, le=255)
+    invert: bool = False
+    preview_theme: Literal["cyan", "white", "yellow_blue"] = "yellow_blue"
+    dim_after_seconds: int = Field(default=60, ge=0, le=86400)
+    dim_contrast: int = Field(default=20, ge=0, le=255)
+    sleep_after_seconds: int = Field(default=300, ge=0, le=86400)
+    pixel_shift: bool = True
+    splash_enabled: bool = True
+    splash_seconds: int = Field(default=4, ge=1, le=15)
+    cycle_seconds: int = Field(default=5, ge=2, le=120)
+    pages: list[OledPageItem] = Field(min_length=1, max_length=12)
+
+    @field_validator("pages")
+    @classmethod
+    def validate_unique_pages(cls, items: list[OledPageItem]) -> list[OledPageItem]:
+        seen: set[str] = set()
+        for item in items:
+            if item.id in seen:
+                raise ValueError(f"Duplicate OLED page ID: {item.id}")
+            seen.add(item.id)
+        return items
+
+
+class OledCustomTextUpdate(BaseModel):
+    title: str = Field(default="IRIV PiControl", max_length=32)
+    lines: list[str] = Field(default_factory=lambda: ["", "", ""], max_length=6)
+
+
+class OledQrConfigUpdate(BaseModel):
+    source: Literal["webui", "wifi_ap", "remote", "custom"] = "webui"
+    custom_content: str = Field(default="", max_length=256)
+    label: str = Field(default="Scan Web UI", max_length=32)
+
+
+class OledButtonConfigUpdate(BaseModel):
+    enabled: bool = True
+    gpio_chip: str = Field(default="auto", min_length=1, max_length=32)
+    gpio_pin: int = Field(default=4, ge=0, le=53)
+    active_low: bool = True
+    long_press_ms: int = Field(default=1500, ge=400, le=5000)
+    short_press_action: Literal["next_page", "wake_only"] = "next_page"
+    long_press_action: Literal["toggle_power", "show_qr", "show_network"] = "toggle_power"
+
+
+class OledPushApiConfigUpdate(BaseModel):
+    enabled: bool = True
+    allow_localhost_no_key: bool = False
+    default_ttl_seconds: int = Field(default=15, ge=1, le=3600)
+
+
+class OledConfigUpdate(BaseModel):
+    enabled: bool | None = None
+    power_on: bool | None = None
+    display: OledDisplayConfigUpdate | None = None
+    custom_text: OledCustomTextUpdate | None = None
+    qr_code: OledQrConfigUpdate | None = None
+    button: OledButtonConfigUpdate | None = None
+    push_api: OledPushApiConfigUpdate | None = None
+    auto_takeover: bool | None = None
+
+
+class OledControlRequest(BaseModel):
+    action: Literal[
+        "power_on",
+        "power_off",
+        "wake",
+        "sleep",
+        "next_page",
+        "prev_page",
+        "goto_page",
+        "test_pattern",
+        "simulate_button",
+    ]
+    page_id: Literal["system", "network", "cellular", "remote", "custom_text", "qr_code", "logo"] | None = None
+    press_type: Literal["short", "long"] | None = None
+
+
+class OledLogoUploadRequest(BaseModel):
+    image_b64: str = Field(min_length=10, max_length=4_000_000)
+    threshold: int = Field(default=128, ge=0, le=255)
+    dither: bool = False
+    invert: bool = False
+
+
+class OledPushMessageRequest(BaseModel):
+    title: str = Field(default="MESSAGE", max_length=32)
+    message: str = Field(default="", max_length=300)
+    lines: list[str] | None = Field(default=None, max_length=6)
+    ttl_seconds: int | None = Field(default=None, ge=1, le=3600)
+    priority: Literal["normal", "alert"] = "normal"
+    wake_screen: bool = True
+
+    @model_validator(mode="after")
+    def validate_has_content(self) -> "OledPushMessageRequest":
+        has_msg = bool(self.message and self.message.strip())
+        has_lines = bool(self.lines and any(l.strip() for l in self.lines))
+        if not has_msg and not has_lines:
+            raise ValueError("Either 'message' or non-empty 'lines' is required")
+        return self
+
+
 class GenericActionResponse(BaseModel):
     ok: bool
     message: str

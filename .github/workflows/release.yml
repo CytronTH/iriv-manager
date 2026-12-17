@@ -1,0 +1,69 @@
+name: Build & Publish IRIV Manager Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install backend dependencies & run pytest
+        working-directory: backend
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pytest -v
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Build Frontend bundle into backend/static
+        working-directory: frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Package release tarball and SHA256SUMS
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          PKG_DIR="iriv-manager-${RELEASE_TAG}"
+          TARBALL="${PKG_DIR}.tar.gz"
+          mkdir -p "release_dist/${PKG_DIR}"
+          cp -r backend "release_dist/${PKG_DIR}/backend"
+          cp -r deploy "release_dist/${PKG_DIR}/deploy"
+          rm -rf "release_dist/${PKG_DIR}/backend/.venv" \
+                 "release_dist/${PKG_DIR}/backend/.pytest_cache" \
+                 "release_dist/${PKG_DIR}/backend/data" \
+                 "release_dist/${PKG_DIR}/backend/tests"
+          find "release_dist/${PKG_DIR}" -name "__pycache__" -type d -exec rm -rf {} +
+          tar -C release_dist -czf "${TARBALL}" "${PKG_DIR}"
+          sha256sum "${TARBALL}" > SHA256SUMS
+          ls -lh "${TARBALL}" SHA256SUMS
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            iriv-manager-${{ github.ref_name }}.tar.gz
+            SHA256SUMS
