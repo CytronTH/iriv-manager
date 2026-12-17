@@ -34,8 +34,19 @@ if [[ "${EUID}" -ne 0 ]]; then
 fi
 
 echo "=== [1/7] Installing system packages (python3-venv, gpiod, libqmi-utils, libmbim-utils, curl) ==="
-apt-get update -y
-apt-get install -y python3 python3-venv python3-pip gpiod libqmi-utils libmbim-utils curl
+apt-get update --allow-releaseinfo-change -y || apt-get update -y || true
+MISSING_PKGS=()
+for pkg in python3 python3-venv python3-pip gpiod libqmi-utils libmbim-utils curl; do
+  if ! dpkg -s "${pkg}" >/dev/null 2>&1; then
+    MISSING_PKGS+=("${pkg}")
+  fi
+done
+if [[ ${#MISSING_PKGS[@]} -gt 0 ]]; then
+  echo "Installing missing packages: ${MISSING_PKGS[*]}"
+  apt-get install -y --no-upgrade "${MISSING_PKGS[@]}"
+else
+  echo "All required system packages are already installed."
+fi
 
 echo "=== [2/7] Installing cloudflared (Cloudflare Tunnel for Remote Support) ==="
 if ! command -v cloudflared >/dev/null 2>&1; then

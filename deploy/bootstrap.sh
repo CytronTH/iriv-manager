@@ -43,8 +43,8 @@ fi
 
 echo "=== [Bootstrap] Ensuring git is installed ==="
 if ! command -v git >/dev/null 2>&1; then
-  apt-get update -y
-  apt-get install -y git
+  apt-get update --allow-releaseinfo-change -y || apt-get update -y || true
+  apt-get install -y --no-upgrade git
 fi
 
 echo "=== [Bootstrap] Fetching IRIV Manager (${REPO_BRANCH}) ==="
