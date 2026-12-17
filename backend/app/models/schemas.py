@@ -538,8 +538,9 @@ class OledCustomTextUpdate(BaseModel):
 
 class OledQrConfigUpdate(BaseModel):
     source: Literal["webui", "wifi_ap", "remote", "custom"] = "webui"
+    webui_interface: Literal["wlan0", "eth0", "eth1", "cellular", "auto"] = "wlan0"
     custom_content: str = Field(default="", max_length=256)
-    label: str = Field(default="Scan Web UI", max_length=32)
+    label: str = Field(default="Web UI", max_length=32)
 
 
 class OledButtonConfigUpdate(BaseModel):

@@ -939,8 +939,23 @@ export interface OledCustomTextConfig {
 
 export interface OledQrConfig {
   source: "webui" | "wifi_ap" | "remote" | "custom";
+  webui_interface: "wlan0" | "eth0" | "eth1" | "cellular" | "auto";
   custom_content: string;
   label: string;
+}
+
+export interface WebUiQrTargets {
+  selected_interface: "wlan0" | "eth0" | "eth1" | "cellular" | "auto";
+  resolved_interface: string;
+  resolved_ip: string;
+  resolved_url: string;
+  port: number;
+  ips: {
+    wlan0: string;
+    eth0: string;
+    eth1: string;
+    cellular: string;
+  };
 }
 
 export interface OledLogoConfig {
@@ -1149,6 +1164,7 @@ export interface OledStatus {
   buzzer: BuzzerStatus;
   active_alarms: ActiveAlarm[];
   active_override: OledOverrideState | null;
+  webui_qr_targets?: WebUiQrTargets;
   nodered: OledNodeRedStatus;
   config: OledConfig;
   preview_data_url: string;

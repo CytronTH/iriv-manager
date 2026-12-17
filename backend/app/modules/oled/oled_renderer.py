@@ -437,11 +437,29 @@ class OledRenderer:
         subline = ""
 
         if source == "webui":
-            ip = str(context.get("primary_ip") or "127.0.0.1")
+            iface_sel = str(qr_cfg.get("webui_interface") or "wlan0")
+            iface_ips = context.get("webui_ips") or {}
+            ip = ""
+            iface_tag = iface_sel
+            if iface_sel == "auto":
+                for cand, tag in (("wlan0", "AP"), ("eth0", "eth0"), ("eth1", "eth1"), ("cellular", "4G")):
+                    if iface_ips.get(cand):
+                        ip = str(iface_ips[cand])
+                        iface_tag = tag
+                        break
+            else:
+                ip = str(iface_ips.get(iface_sel) or "")
+                iface_tag = "AP" if iface_sel == "wlan0" else ("4G" if iface_sel == "cellular" else iface_sel)
+
             port = int(context.get("port") or 8080)
-            payload = f"http://{ip}:{port}"
-            label = label or "Web UI"
-            subline = f"{ip}:{port}"
+            if ip:
+                payload = f"http://{ip}:{port}"
+                label = label or f"Web ({iface_tag})"
+                subline = f"{iface_tag} {ip}:{port}"
+            else:
+                payload = ""
+                label = label or f"Web ({iface_tag})"
+                subline = f"No IP on {iface_sel}"
         elif source == "wifi_ap":
             wifi = context.get("wifi") or {}
             ssid = str(wifi.get("ap_ssid") or "iriv")
@@ -463,9 +481,11 @@ class OledRenderer:
         img, draw = self._new_canvas(width, height)
         if not payload:
             y = self._draw_header(draw, width, height, label or "QR CODE", "N/A")
-            draw.text((2, y + 8), "No QR payload ready", fill=1, font=self._font_sm)
+            draw.text((2, y + 8), _truncate(subline or "No QR payload ready", 21), fill=1, font=self._font_sm)
             if source == "remote":
                 draw.text((2, y + 20), "Start Remote Tunnel", fill=1, font=self._font_sm)
+            elif source == "webui":
+                draw.text((2, y + 20), "Check Interface IP", fill=1, font=self._font_sm)
             return img
 
         qr = qrcode.QRCode(

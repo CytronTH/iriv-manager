@@ -926,6 +926,60 @@ export const OledPage: React.FC<{
                     <option value="custom">{t("oledQrSourceCustom")}</option>
                   </select>
                 </div>
+                {draftConfig.qr_code.source === "webui" && (
+                  <div className="space-y-1.5">
+                    <label className="block text-[11px] text-slate-600">{t("oledQrWebUiInterface")}</label>
+                    <select
+                      disabled={!isAdmin}
+                      value={draftConfig.qr_code.webui_interface || "wlan0"}
+                      onChange={(e) =>
+                        setDraftConfig({
+                          ...draftConfig,
+                          qr_code: {
+                            ...draftConfig.qr_code,
+                            webui_interface: e.target.value as OledConfig["qr_code"]["webui_interface"],
+                          },
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                    >
+                      <option value="wlan0">
+                        {t("oledQrIfWlan0")} ({status.webui_qr_targets?.ips.wlan0 || "No IP"})
+                      </option>
+                      <option value="eth0">
+                        {t("oledQrIfEth0")} ({status.webui_qr_targets?.ips.eth0 || "No IP"})
+                      </option>
+                      <option value="eth1">
+                        {t("oledQrIfEth1")} ({status.webui_qr_targets?.ips.eth1 || "No IP"})
+                      </option>
+                      <option value="cellular">
+                        {t("oledQrIfCellular")} ({status.webui_qr_targets?.ips.cellular || "No IP"})
+                      </option>
+                      <option value="auto">{t("oledQrIfAuto")}</option>
+                    </select>
+                    <div className="text-[11px] font-mono text-slate-600 bg-white px-2.5 py-1 rounded-lg border border-slate-200 truncate">
+                      <span className="text-slate-400 font-sans mr-1">{t("oledQrResolvedUrl")}:</span>
+                      {(() => {
+                        const sel = draftConfig.qr_code.webui_interface || "wlan0";
+                        const ips = status.webui_qr_targets?.ips;
+                        const port = status.webui_qr_targets?.port ?? 8080;
+                        let ip = "";
+                        if (ips) {
+                          if (sel === "auto") {
+                            ip = ips.wlan0 || ips.eth0 || ips.eth1 || ips.cellular || "";
+                          } else {
+                            ip = ips[sel] || "";
+                          }
+                        }
+                        return ip ? (
+                          <strong className="text-emerald-700">http://{ip}:{port}</strong>
+                        ) : (
+                          <span className="text-amber-700">No IP on {sel}</span>
+                        );
+                      })()}
+                    </div>
+                  </div>
+                )}
                 <div>
                   <label className="block text-[11px] text-slate-600 mb-1">{t("oledQrLabel")}</label>
                   <input

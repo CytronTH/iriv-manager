@@ -526,3 +526,36 @@ def test_oled_external_alarm_trigger_and_ack_api(authed_client: TestClient) -> N
     )
     assert r_ack.status_code == 200
     assert authed_client.get("/api/oled/status").json()["active_alarms"] == []
+
+
+def test_oled_webui_qr_defaults_to_ap_and_switches_interfaces(authed_client: TestClient) -> None:
+    st0 = authed_client.get("/api/oled/status").json()
+    # Default Web UI QR must target Access Point (wlan0 -> 10.42.0.1) for easy phone onboarding
+    assert st0["config"]["qr_code"]["source"] == "webui"
+    assert st0["config"]["qr_code"]["webui_interface"] == "wlan0"
+    qr_targets = st0["webui_qr_targets"]
+    assert qr_targets["selected_interface"] == "wlan0"
+    assert qr_targets["resolved_ip"] == "10.42.0.1"
+    assert qr_targets["resolved_url"] == "http://10.42.0.1:8080"
+
+    # Switch Web UI QR interface to eth0
+    upd = authed_client.put(
+        "/api/oled/config",
+        json={"qr_code": {"source": "webui", "webui_interface": "eth0", "custom_content": "", "label": "Web eth0"}},
+    )
+    assert upd.status_code == 200
+    st1 = authed_client.get("/api/oled/status").json()
+    assert st1["config"]["qr_code"]["webui_interface"] == "eth0"
+    assert st1["webui_qr_targets"]["selected_interface"] == "eth0"
+    assert st1["webui_qr_targets"]["resolved_ip"] == st1["webui_qr_targets"]["ips"]["eth0"]
+    assert st1["webui_qr_targets"]["resolved_url"].startswith(f"http://{st1['webui_qr_targets']['ips']['eth0']}:")
+
+    # Switch to eth1, cellular, and auto and render QR cleanly
+    for iface in ("eth1", "cellular", "auto"):
+        r = authed_client.put(
+            "/api/oled/config",
+            json={"qr_code": {"source": "webui", "webui_interface": iface, "custom_content": "", "label": f"Web {iface}"}},
+        )
+        assert r.status_code == 200
+        go = authed_client.post("/api/oled/control", json={"action": "goto_page", "page_id": "qr_code"})
+        assert go.status_code == 200

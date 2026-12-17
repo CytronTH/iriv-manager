@@ -216,6 +216,74 @@ class OledService:
             await asyncio.to_thread(_init_sync)
 
     # ── Telemetry Gathering ───────────────────────────────────────────────
+    def _build_webui_ip_map(
+        self,
+        interfaces: list[dict[str, Any]],
+        board_cfg: dict[str, Any],
+        cell_ip: str = "",
+    ) -> dict[str, str]:
+        by_name = {str(i.get("name")): i for i in interfaces}
+        wifi_cfg = board_cfg.get("wifi") or {}
+        ifaces_cfg = board_cfg.get("interfaces") or {}
+
+        # wlan0: live IP, or AP DHCP gateway_ip when in AP mode (e.g. 10.42.0.1)
+        wlan_ip = str((by_name.get("wlan0") or {}).get("ipv4") or "")
+        if not wlan_ip and wifi_cfg.get("mode") == "ap":
+            wlan_ip = str((wifi_cfg.get("ap_dhcp") or {}).get("gateway_ip") or "")
+
+        def _eth_ip(name: str) -> str:
+            live = str((by_name.get(name) or {}).get("ipv4") or "")
+            if live:
+                return live
+            ic = ifaces_cfg.get(name) or {}
+            if ic.get("mode") == "router":
+                return str((ic.get("dhcp") or {}).get("gateway_ip") or "")
+            if ic.get("mode") == "static":
+                return str(ic.get("static_ip") or "")
+            return ""
+
+        cell_iface = str((self.db.get_setting("network", {}) or {}).get("cellular_interface") or "usb0")
+        resolved_cell_ip = str(cell_ip or (by_name.get(cell_iface) or {}).get("ipv4") or "")
+        if not resolved_cell_ip:
+            for cand in ("usb0", "wwan0", "eth2"):
+                if (by_name.get(cand) or {}).get("role") == "cellular" and (by_name.get(cand) or {}).get("ipv4"):
+                    resolved_cell_ip = str(by_name[cand]["ipv4"])
+                    break
+
+        return {
+            "wlan0": wlan_ip,
+            "eth0": _eth_ip("eth0"),
+            "eth1": _eth_ip("eth1"),
+            "cellular": resolved_cell_ip,
+        }
+
+    def _resolve_webui_qr_info(
+        self,
+        webui_interface: str,
+        webui_ips: dict[str, str],
+    ) -> dict[str, Any]:
+        sel = webui_interface or "wlan0"
+        chosen_iface = sel
+        chosen_ip = ""
+        if sel == "auto":
+            for cand in ("wlan0", "eth0", "eth1", "cellular"):
+                if webui_ips.get(cand):
+                    chosen_iface = cand
+                    chosen_ip = webui_ips[cand]
+                    break
+        else:
+            chosen_ip = webui_ips.get(sel, "")
+
+        url = f"http://{chosen_ip}:{self.web_port}" if chosen_ip else ""
+        return {
+            "selected_interface": sel,
+            "resolved_interface": chosen_iface if chosen_ip else "",
+            "resolved_ip": chosen_ip,
+            "resolved_url": url,
+            "port": self.web_port,
+            "ips": webui_ips,
+        }
+
     async def _collect_telemetry(self, page_id: str, cfg: dict[str, Any]) -> dict[str, Any]:
         now = time.monotonic()
         sys_info = self.system.get_system_info()
@@ -230,26 +298,23 @@ class OledService:
                 active_wan = str(r["dev"])
                 break
 
-        primary_ip = ""
-        for pref in ("eth0", "eth1", "wlan0"):
-            found = next((i for i in interfaces if i.get("name") == pref and i.get("ipv4")), None)
-            if found:
-                primary_ip = str(found["ipv4"])
-                break
-        if not primary_ip:
-            for i in interfaces:
-                if i.get("ipv4"):
-                    primary_ip = str(i["ipv4"])
-                    break
-
         cell_status: dict[str, Any] = self._cached_cell_status or {}
-        if page_id in ("cellular", "network") and (now - self._cached_cell_at >= 3.0 or not cell_status):
+        if page_id in ("cellular", "network", "qr_code") and (now - self._cached_cell_at >= 3.0 or not cell_status):
             try:
                 cell_status = await self.modem.get_full_status()
                 self._cached_cell_status = cell_status
                 self._cached_cell_at = now
             except Exception:
                 pass
+
+        webui_ips = self._build_webui_ip_map(interfaces, board_cfg, str(cell_status.get("cellular_ip") or ""))
+        primary_ip = (
+            webui_ips.get("wlan0")
+            or webui_ips.get("eth0")
+            or webui_ips.get("eth1")
+            or webui_ips.get("cellular")
+            or "127.0.0.1"
+        )
 
         wd_status = self.watchdog.get_status()
         remote_status = self.tunnel.get_status(include_passcode=False)
@@ -270,7 +335,8 @@ class OledService:
                 "watchdog_enabled": wd_status.get("enabled", False),
             },
             "remote": remote_status,
-            "primary_ip": primary_ip or "127.0.0.1",
+            "primary_ip": primary_ip,
+            "webui_ips": webui_ips,
             "port": self.web_port,
             "wifi": board_cfg.get("wifi", {}),
         }
@@ -876,6 +942,16 @@ class OledService:
 
         nr_status = await self.get_nodered_status()
 
+        net_cfg = self.db.get_setting("network", {})
+        board_cfg = self.board_network.get_config()
+        interfaces = await self.network.get_interfaces(net_cfg)
+        cell_ip = str((self._cached_cell_status or {}).get("cellular_ip") or "")
+        webui_ips = self._build_webui_ip_map(interfaces, board_cfg, cell_ip)
+        webui_qr_targets = self._resolve_webui_qr_info(
+            str(cfg.get("qr_code", {}).get("webui_interface") or "wlan0"),
+            webui_ips,
+        )
+
         override_out: dict[str, Any] | None = None
         if self._active_override is not None:
             override_out = {
@@ -919,6 +995,7 @@ class OledService:
             "buzzer": self.buzzer.get_status(),
             "active_alarms": self.alarms.list_active_alarms(),
             "active_override": override_out,
+            "webui_qr_targets": webui_qr_targets,
             "nodered": nr_status,
             "config": cfg,
             "preview_data_url": image_to_data_url(preview_img),
