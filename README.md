@@ -40,10 +40,25 @@
 
 ## การติดตั้งบน IRIV PiControl (Raspberry Pi OS)
 
-*(ไม่ต้องติดตั้ง Node.js บน Raspberry Pi เพราะ Repo มีไฟล์ Frontend ที่ Build แล้วที่ `backend/static/` มาพร้อมใช้งานทันที)*
+*(ไม่ต้องติดตั้ง Node.js และไม่ต้องติดตั้ง `git` ล่วงหน้า เพราะสคริปต์จัดการให้ครบพร้อมไฟล์ Frontend ที่ Build แล้วใน `backend/static/`)*
+
+### ติดตั้งแบบบรรทัดเดียว (แนะนำสำหรับบอร์ดใหม่และใช้อัปเดตซ้ำได้)
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/CytronTH/iriv-manager/main/deploy/bootstrap.sh | sudo bash
+```
+
+หรือระบุพอร์ต / รหัสผ่าน Admin เริ่มต้น / รีบูตอัตโนมัติในบรรทัดเดียว:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/CytronTH/iriv-manager/main/deploy/bootstrap.sh | sudo bash -s -- --port 8080 --password yourpassword --reboot
+```
+
+### ติดตั้งแบบ Clone เอง (ทางเลือก)
 
 1. Clone โปรเจกต์และรันสคริปต์ติดตั้งบน **IRIV PiControl**:
    ```bash
+   sudo apt update && sudo apt install -y git
    git clone https://github.com/CytronTH/iriv-manager.git
    cd iriv-manager
    sudo bash deploy/install.sh --port 8080

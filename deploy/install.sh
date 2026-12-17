@@ -128,8 +128,10 @@ fi
 "${INSTALL_DIR}/venv/bin/pip" install -r "${INSTALL_DIR}/backend/requirements.txt"
 
 if [[ -z "${ADMIN_PASS}" && ! -f "${ENV_FILE}" ]]; then
-  read -r -s -p "Set initial Admin password (leave blank for default 'irivadmin'): " ADMIN_PASS
-  echo ""
+  if [[ -r /dev/tty && -w /dev/tty ]]; then
+    read -r -s -p "Set initial Admin password (leave blank for default 'irivadmin'): " ADMIN_PASS </dev/tty || true
+    echo "" >/dev/tty || true
+  fi
 fi
 ADMIN_PASS="${ADMIN_PASS:-irivadmin}"
 
