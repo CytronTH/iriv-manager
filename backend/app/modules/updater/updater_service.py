@@ -340,7 +340,7 @@ class UpdaterService:
         self._check_note = ""
 
         if channel == "release":
-            target_ver = "1.2.0"
+            target_ver = "1.3.0"
             target_tag = f"v{target_ver}"
             available = is_newer_version(self._mock_current_version, target_ver)
             self._latest_info = {
@@ -350,11 +350,11 @@ class UpdaterService:
                 "target": target_tag,
                 "commit_sha": "e91f4d2c8a7b6054321fedcba9876543210abcde",
                 "commit_short": "e91f4d2",
-                "published_at": "2026-12-17T04:00:00Z",
+                "published_at": "2026-12-22T04:00:00Z",
                 "release_notes": (
-                    "### IRIV Manager v1.2.0 (Simulated Release)\n"
-                    "- Improved 4G LTE Watchdog recovery stability\n"
-                    "- Added Web-based Auto-Updater with automatic rollback\n"
+                    "### IRIV Manager v1.3.0 (Simulated Release)\n"
+                    "- Added Board-Aware Hardware Commissioning (DI/DO, ADC, RS485/Modbus, PWM, Hailo)\n"
+                    "- Improved 4G LTE Watchdog & Unified Notification reliability\n"
                     "- Minor UI enhancements and Thai/English translation polish"
                 ),
                 "html_url": f"https://github.com/{repo}/releases/tag/{target_tag}",
@@ -367,7 +367,7 @@ class UpdaterService:
             available = self._mock_current_commit != latest_sha
             self._latest_info = {
                 "channel": "branch",
-                "version": "1.2.0",
+                "version": "1.3.0",
                 "tag": branch,
                 "target": branch,
                 "commit_sha": latest_sha,
@@ -705,9 +705,9 @@ class UpdaterService:
     def _start_mock_update(self, target_info: dict[str, Any], triggered_by: str) -> None:
         from_ver = self._mock_current_version
         from_sha = self._mock_current_commit
-        to_ver = str(target_info.get("version") or "1.2.0")
+        to_ver = str(target_info.get("version") or "1.3.0")
         to_sha = str(target_info.get("commit_sha") or "e91f4d2c8a7b6054321fedcba9876543210abcde")
-        target = str(target_info.get("target") or "v1.2.0")
+        target = str(target_info.get("target") or "v1.3.0")
         channel = str(target_info.get("channel") or "release")
 
         self._mock_logs = [
@@ -820,7 +820,7 @@ class UpdaterService:
             self._mock_installed_at = utc_now_iso()
             self._update_available = is_newer_version(
                 to_ver,
-                str((self._latest_info or {}).get("version") or "1.2.0"),
+                str((self._latest_info or {}).get("version") or "1.3.0"),
             )
             self._mock_job.update(
                 {

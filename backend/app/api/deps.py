@@ -10,16 +10,21 @@ from fastapi import Depends, HTTPException, Request, status
 from app.config import AppConfig
 from app.core.security import COOKIE_NAME, LoginRateLimiter, decode_access_token
 from app.database import Database
+from app.modules.backup.backup_service import BackupService
 from app.modules.cellular.board_network_service import BoardNetworkService
 from app.modules.cellular.gpio_power import GpioPowerController
 from app.modules.cellular.modem_service import ModemService
 from app.modules.cellular.network_manager import NetworkManagerAdapter
 from app.modules.cellular.watchdog_service import WatchdogService
+from app.modules.notifications.notification_service import NotificationService
 from app.modules.oled.oled_service import OledService
 from app.modules.remote.terminal_service import WebTerminalManager
 from app.modules.remote.tunnel_service import CloudflareTunnelService
+from app.modules.services.docker_manager import DockerManager
+from app.modules.services.service_manager import SystemdServiceManager
 from app.modules.system.nodered_service import NodeRedServiceManager
 from app.modules.system.system_service import SystemService
+from app.modules.telemetry.telemetry_service import TelemetryService
 from app.modules.updater.updater_service import UpdaterService
 
 
@@ -38,6 +43,11 @@ class AppContainer:
     terminal: WebTerminalManager
     updater: UpdaterService
     oled: OledService
+    telemetry: TelemetryService
+    notifications: NotificationService
+    backup: BackupService
+    services: SystemdServiceManager
+    docker: DockerManager
     rate_limiter: LoginRateLimiter
 
 

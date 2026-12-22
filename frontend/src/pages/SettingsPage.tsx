@@ -10,6 +10,7 @@ import {
   type UserInfo,
 } from "../api/client";
 import { SystemUpdateCard } from "../components/SystemUpdateCard";
+import { SystemTimeBackupCards } from "../components/settings/SystemTimeBackupCards";
 import { useI18n } from "../i18n";
 
 export const SettingsPage: React.FC<{
@@ -141,6 +142,9 @@ export const SettingsPage: React.FC<{
         onUpdaterStatusChange={onUpdaterStatusChange}
         notify={notify}
       />
+
+      {/* System Identity / Timezone / Hardware RTC + Config Backup / Clone (v1.2) */}
+      <SystemTimeBackupCards user={user} notify={notify} />
 
       {/* Node-RED Service Management */}
       {nrStatus && (

@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/CytronTH/iriv-manager/releases"><img src="https://img.shields.io/badge/Version-v1.1.0-10b981?style=for-the-badge" alt="Version v1.1.0" /></a>
+  <a href="https://github.com/CytronTH/iriv-manager/releases"><img src="https://img.shields.io/badge/Version-v1.2.0-10b981?style=for-the-badge" alt="Version v1.2.0" /></a>
   <a href="#รองรับบอร์ด-cytron-iriv-series"><img src="https://img.shields.io/badge/Hardware-IRIV%20PiControl%20%7C%20EdgeAI-0f172a?style=for-the-badge" alt="Cytron IRIV Series" /></a>
   <a href="#การติดตั้งบนบอร์ด-cytron-iriv-raspberry-pi-os"><img src="https://img.shields.io/badge/OS-Raspberry%20Pi%20OS%20(11%2F12%2F13)-c51a4a?style=for-the-badge&logo=raspberrypi&logoColor=white" alt="Raspberry Pi OS" /></a>
   <a href="#สถาปัตยกรรมระบบ-system-architecture"><img src="https://img.shields.io/badge/Stack-FastAPI%20%2B%20React%20%2B%20SQLite-0284c7?style=for-the-badge" alt="FastAPI + React + SQLite" /></a>
@@ -165,6 +165,24 @@
   - ตรวจสอบเวอร์ชันใหม่อัตโนมัติเบื้องหลังพร้อมแถบแจ้งเตือนบนหน้าเว็บ และเปิด **Scheduled Auto-Install** เฉพาะช่วง Maintenance Window (เช่น `03:00` น.) ได้
 - **Safety & Auto-Rollback**:
   - รันสคริปต์อัปเดตแยก cgroup ผ่าน `systemd-run` (`deploy/update.sh`), สำรองไฟล์แอปและฐานข้อมูล SQLite อัตโนมัติก่อนติดตั้ง และตรวจ `/api/health` หลังรีสตาร์ต — หากไม่ผ่านจะ **Rollback กลับเวอร์ชันเดิมให้อัตโนมัติ** และสามารถกดย้อนกลับเวอร์ชันเองได้จากหน้า Settings
+
+---
+
+### 7. Operational Essentials & External Alerting (ใหม่ใน v1.2.0)
+> Endpoints: `/api/notifications/*`, `/api/telemetry/*`, `/api/backup/*`, `/api/services/*`, `/api/system/time-identity`
+
+- **Unified Notification Engine & 4G SMS Remote Commands**:
+  - ส่งต่อเหตุการณ์จาก Alarm Rules และ Watchdog ออกไปยัง **Telegram Bot**, **LINE Messaging API**, **Generic Webhook** (Discord/Slack/Teams/n8n/SCADA), **MQTT**, **SMTP Email** และ **4G SMS** (รองรับทั้งอังกฤษและไทย UCS2 อัตโนมัติ) พร้อม **Offline Retry Queue** ที่ส่งซ้ำทันทีเมื่อเน็ตกลับมา
+  - รองรับการสั่งงานระยะไกลผ่าน **4G SMS** เฉพาะเบอร์ใน Whitelist (+ Optional PIN) เช่น `STATUS`, `REBOOT`, `4G RESET`, `TUNNEL START/STOP` แม้ในขณะที่อินเทอร์เน็ตล่ม
+- **Telemetry History Charts & โควต้าซิม 4G รายเดือน**:
+  - เก็บประวัติย้อนหลังใน SQLite Ring Buffer (**24 ชม. / 7 วัน / 30 วัน**) แสดงกราฟ SVG แบบเบาๆ (CPU, RAM, อุณหภูมิ SoC, 4G RSRP/SINR, WAN Uptime) พร้อมตัวนับโควต้าซิมรายเดือนที่ผูกเข้ากับ Alarm Rules (`sim_data_used_percent`)
+- **System Identity, Timezone / NTP & ฮาร์ดแวร์ RTC (`PCF85063`)**:
+  - ตั้งค่า Hostname, โซนเวลา, NTP Auto-Sync และตรวจสอบ/ซิงก์นาฬิกา Hardware RTC (`PCF85063`) พร้อมสถานะแบตเตอรี่
+- **Config Backup / Restore & Clone Profile**:
+  - แยกโหมด **Clone Profile** (ตัดรหัสผ่าน/Token และค่าเฉพาะเครื่องป้องกัน IP ชนกันเวลา Deploy หลายสิบเครื่อง) และ **Full Encrypted Backup** (`AES-256-GCM` + `scrypt`) พร้อม Dry-Run Preview และ Pre-Restore Snapshot อัตโนมัติ
+- **Service Manager, Live Logs (`journalctl`) & Lightweight Docker Manager**:
+  - จัดการ `systemd` services (พร้อมปักหมุด Service เองได้), ดู/กรอง/สตรีมสด/ดาวน์โหลด Log จาก `journalctl` และแสดงแท็บจัดการ **Docker Containers** อัตโนมัติเฉพาะเครื่องที่ติดตั้ง Docker ไว้
+  - ดูแผนพัฒนาเฟสถัดไป (**v1.3** Hardware Commissioning และ **v2.0** OT VPN & Fleet Agent) ได้ใน [docs/ROADMAP.md](docs/ROADMAP.md)
 
 ---
 

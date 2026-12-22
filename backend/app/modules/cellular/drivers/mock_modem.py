@@ -51,6 +51,10 @@ class MockATTransport:
         self.assigned_ip: str = "100.84.215.42"
         self.simulate_outage: bool = False
         self.reboot_count: int = 0
+        self._sms_inbox: list[dict[str, Any]] = []
+        self._sms_outbox: list[dict[str, Any]] = []
+        self._sms_next_index: int = 1
+        self._sms_ref: int = 100
 
     def is_connected(self) -> bool:
         return True
@@ -103,6 +107,42 @@ class MockATTransport:
                 raw="\n".join(raw_parts),
                 ok=ok,
                 error=err,
+                duration_ms=int((time.monotonic() - start) * 1000),
+            )
+
+    def inject_inbound_sms(self, phone: str, body: str) -> dict[str, Any]:
+        idx = self._sms_next_index
+        self._sms_next_index += 1
+        entry = {
+            "index": idx,
+            "status": "REC UNREAD",
+            "phone": phone.strip(),
+            "timestamp": time.strftime("%y/%m/%d,%H:%M:%S+28"),
+            "body": body,
+        }
+        self._sms_inbox.append(entry)
+        return entry
+
+    async def send_sms_at(self, phone: str, body: str, timeout: float = 15.0) -> ATResponse:
+        async with self._lock:
+            start = time.monotonic()
+            await asyncio.sleep(0.02)
+            if self.sim_state != "READY":
+                return ATResponse(
+                    command="AT+CMGS",
+                    lines=[],
+                    raw="+CMS ERROR: SIM not ready",
+                    ok=False,
+                    error="+CMS ERROR: SIM not ready",
+                    duration_ms=int((time.monotonic() - start) * 1000),
+                )
+            self._sms_ref += 1
+            self._sms_outbox.append({"ref": self._sms_ref, "phone": phone.strip(), "body": body})
+            return ATResponse(
+                command=f'AT+CMGS="{phone.strip()}"',
+                lines=[f"+CMGS: {self._sms_ref}"],
+                raw=f"+CMGS: {self._sms_ref}\nOK",
+                ok=True,
                 duration_ms=int((time.monotonic() - start) * 1000),
             )
 
@@ -275,5 +315,26 @@ class MockATTransport:
 
         if u == "AT+CFUN?":
             return ["+CFUN: 1"], True, None
+
+        # SMS AT commands (3GPP TS 27.005)
+        if u in ("AT+CMGF=1", "AT+CMGF=0") or u.startswith("AT+CSCS=") or u.startswith("AT+CSMP="):
+            return [], True, None
+
+        if u.startswith("AT+CMGL="):
+            if self.sim_state != "READY":
+                return [], False, "+CMS ERROR: SIM not ready"
+            out_lines: list[str] = []
+            for msg in self._sms_inbox:
+                out_lines.append(
+                    f'+CMGL: {msg["index"]},"{msg["status"]}","{msg["phone"]}","","{msg["timestamp"]}"'
+                )
+                out_lines.append(str(msg["body"]))
+            return out_lines, True, None
+
+        m_cmgd = re.match(r"^AT\+CMGD=(\d+)$", u)
+        if m_cmgd:
+            idx = int(m_cmgd.group(1))
+            self._sms_inbox = [m for m in self._sms_inbox if m["index"] != idx]
+            return [], True, None
 
         return [], False, "ERROR"

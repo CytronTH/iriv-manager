@@ -9,11 +9,21 @@ import {
   ArrowUpRight,
   Clock,
   Lock,
+  TrendingUp,
+  Gauge,
+  Save,
 } from "lucide-react";
-import { api, type FullStatus } from "../api/client";
+import {
+  api,
+  type FullStatus,
+  type SimQuotaStatus,
+  type TelemetryHistoryResponse,
+  type UserInfo,
+} from "../api/client";
 import { SignalGauge } from "../components/SignalGauge";
 import { SimulatorBar } from "../components/SimulatorBar";
 import { SimSoftResetButton } from "../components/SimSoftResetButton";
+import { TrendChart } from "../components/TrendChart";
 import type { PageId } from "../components/Layout";
 import {
   DEFAULT_SOFT_REBOOT_COOLDOWN_SEC,
@@ -43,13 +53,22 @@ function formatUptime(sec: number): string {
 }
 
 export const DashboardPage: React.FC<{
+  user: UserInfo;
   onNavigate: (page: PageId) => void;
   notify: (type: "success" | "error" | "warn", msg: string) => void;
-}> = ({ onNavigate, notify }) => {
+}> = ({ user, onNavigate, notify }) => {
   const { t } = useI18n();
+  const isAdmin = user.role === "admin";
   const [status, setStatus] = useState<FullStatus | null>(null);
   const [loading, setLoading] = useState(true);
   const [actionBusy, setActionBusy] = useState<string | null>(null);
+  const [historyRange, setHistoryRange] = useState<"24h" | "7d" | "30d">("24h");
+  const [history, setHistory] = useState<TelemetryHistoryResponse | null>(null);
+  const [quota, setQuota] = useState<SimQuotaStatus | null>(null);
+  const [quotaEnabled, setQuotaEnabled] = useState(false);
+  const [quotaGb, setQuotaGb] = useState(20);
+  const [resetDay, setResetDay] = useState(1);
+  const [savingQuota, setSavingQuota] = useState(false);
   const { cooldown: rebootCooldown, startCooldown, syncFromServer } = useSoftRebootCooldown();
 
   const loadStatus = useCallback(async () => {
@@ -69,6 +88,61 @@ export const DashboardPage: React.FC<{
     const timer = setInterval(loadStatus, 3500);
     return () => clearInterval(timer);
   }, [loadStatus]);
+
+  useEffect(() => {
+    api.getTelemetryHistory(historyRange).then(setHistory).catch(() => {});
+  }, [historyRange]);
+
+  const loadQuota = useCallback(async () => {
+    try {
+      const q = await api.getSimQuota();
+      setQuota(q);
+      setQuotaEnabled(q.config.quota_enabled);
+      setQuotaGb(q.config.quota_gb);
+      setResetDay(q.config.reset_day);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  useEffect(() => {
+    loadQuota();
+  }, [loadQuota]);
+
+  const handleSaveQuota = async () => {
+    if (!isAdmin || !quota) return;
+    setSavingQuota(true);
+    try {
+      const res = await api.updateSimQuota({
+        enabled: true,
+        quota_enabled: quotaEnabled,
+        quota_gb: quotaGb,
+        reset_day: resetDay,
+        warn_percent: quota.config.warn_percent,
+        crit_percent: quota.config.crit_percent,
+      });
+      setQuota(res.data);
+      notify("success", res.message);
+    } catch (e) {
+      notify("error", e instanceof Error ? e.message : "Failed to save SIM quota");
+    } finally {
+      setSavingQuota(false);
+    }
+  };
+
+  const handleResetQuota = async () => {
+    if (!isAdmin || !window.confirm(t("simQuotaConfirmReset"))) return;
+    setSavingQuota(true);
+    try {
+      const res = await api.resetSimQuota();
+      setQuota(res.data);
+      notify("success", res.message);
+    } catch (e) {
+      notify("error", e instanceof Error ? e.message : "Reset quota failed");
+    } finally {
+      setSavingQuota(false);
+    }
+  };
 
   const runAction = async (kind: "connect" | "reboot" | "hard") => {
     if (kind === "reboot" && rebootCooldown > 0) return;
@@ -342,6 +416,134 @@ export const DashboardPage: React.FC<{
             </div>
           </div>
         </div>
+      </div>
+
+      {/* 4G Signal Trends & Monthly SIM Data Quota (v1.2) */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 mb-6">
+        <div className="lg:col-span-7 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-emerald-600" />
+              <h3 className="font-semibold text-slate-900 text-sm">{t("telemetry4gTrendsTitle")}</h3>
+            </div>
+            <div className="flex gap-1">
+              {(["24h", "7d", "30d"] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setHistoryRange(r)}
+                  className={`px-2 py-0.5 rounded-lg text-xs font-semibold cursor-pointer ${
+                    historyRange === r ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600"
+                  }`}
+                >
+                  {r}
+                </button>
+              ))}
+            </div>
+          </div>
+          {history && (
+            <TrendChart
+              title="4G RSRP (dBm) & SINR (dB)"
+              timestamps={history.samples.map((s) => s.ts_epoch)}
+              series={[
+                { key: "rsrp", label: "RSRP", color: "#10b981", unit: " dBm", values: history.samples.map((s) => s.rsrp) },
+                { key: "sinr", label: "SINR", color: "#6366f1", unit: " dB", values: history.samples.map((s) => s.sinr) },
+              ]}
+            />
+          )}
+        </div>
+
+        {quota && (
+          <div className="lg:col-span-5 bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-3.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Gauge className="w-4 h-4 text-indigo-600" />
+                <h3 className="font-semibold text-slate-900 text-sm">{t("simQuotaTitle")}</h3>
+              </div>
+              <span className="font-mono text-[11px] text-slate-500">Cycle: {quota.billing_cycle}</span>
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-baseline justify-between text-xs">
+                <span className="font-mono font-bold text-slate-900">
+                  {quota.used_gb} GB / {quota.quota_gb} GB
+                </span>
+                <span className="font-mono font-semibold text-slate-600">{quota.used_percent}%</span>
+              </div>
+              <div className="w-full h-2.5 bg-slate-100 rounded-full overflow-hidden">
+                <div
+                  className={`h-full transition-all ${
+                    quota.status === "critical"
+                      ? "bg-rose-500"
+                      : quota.status === "warning"
+                      ? "bg-amber-500"
+                      : "bg-emerald-500"
+                  }`}
+                  style={{ width: `${Math.min(100, quota.used_percent)}%` }}
+                />
+              </div>
+              <p className="text-[11px] font-mono text-slate-500">
+                Rx: {formatBytes(quota.rx_bytes)} • Tx: {formatBytes(quota.tx_bytes)}
+              </p>
+            </div>
+
+            {isAdmin && (
+              <div className="pt-2 border-t border-slate-100 space-y-2.5 text-xs">
+                <label className="inline-flex items-center gap-2 font-medium text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={quotaEnabled}
+                    onChange={(e) => setQuotaEnabled(e.target.checked)}
+                  />
+                  {t("simQuotaEnableLabel")}
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-0.5">Quota (GB)</label>
+                    <input
+                      type="number"
+                      step={0.5}
+                      min={0.5}
+                      value={quotaGb}
+                      onChange={(e) => setQuotaGb(Number(e.target.value))}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-slate-500 mb-0.5">Reset Day (1–28)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={28}
+                      value={resetDay}
+                      onChange={(e) => setResetDay(Number(e.target.value))}
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 font-mono text-xs"
+                    />
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={savingQuota}
+                    onClick={handleSaveQuota}
+                    className="inline-flex items-center gap-1 px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+                  >
+                    <Save className="w-3.5 h-3.5" />
+                    {t("save")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={savingQuota}
+                    onClick={handleResetQuota}
+                    className="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-semibold cursor-pointer"
+                  >
+                    {t("simQuotaResetBtn")}
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Recent Events */}

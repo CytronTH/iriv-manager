@@ -22,11 +22,13 @@ import {
   Wifi,
   WifiOff,
   Info,
+  TrendingUp,
 } from "lucide-react";
-import { api, type SystemOverview, type UserInfo } from "../api/client";
+import { api, type SystemOverview, type TelemetryHistoryResponse, type UserInfo } from "../api/client";
 import type { PageId } from "../components/Layout";
 import { OledPreviewCanvas } from "../components/OledPreviewCanvas";
 import { SimulatorBar } from "../components/SimulatorBar";
+import { TrendChart } from "../components/TrendChart";
 import { useI18n } from "../i18n";
 
 function formatDuration(sec: number): string {
@@ -54,6 +56,8 @@ export const OverviewPage: React.FC<{
   const [loading, setLoading] = useState(true);
   const [powerModal, setPowerModal] = useState<"reboot" | "shutdown" | null>(null);
   const [powerBusy, setPowerBusy] = useState(false);
+  const [historyRange, setHistoryRange] = useState<"24h" | "7d" | "30d">("24h");
+  const [history, setHistory] = useState<TelemetryHistoryResponse | null>(null);
   const isAdmin = user.role === "admin";
 
   const loadOverview = useCallback(async () => {
@@ -72,6 +76,13 @@ export const OverviewPage: React.FC<{
     const timer = setInterval(loadOverview, 4000);
     return () => clearInterval(timer);
   }, [loadOverview]);
+
+  useEffect(() => {
+    api
+      .getTelemetryHistory(historyRange)
+      .then(setHistory)
+      .catch(() => {});
+  }, [historyRange]);
 
   const handleConfirmPowerAction = async () => {
     if (!powerModal) return;
@@ -397,6 +408,61 @@ export const OverviewPage: React.FC<{
           </p>
         </div>
       </div>
+
+      {/* Telemetry History Trend Charts (v1.2) */}
+      {history && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-5 shadow-xs space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <TrendingUp className="w-4 h-4 text-emerald-600" />
+              <h3 className="font-bold text-slate-900 text-sm">{t("telemetryTrendsTitle")}</h3>
+              {history.summary.wan_uptime_pct !== null && (
+                <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-mono text-[10px] font-semibold">
+                  WAN Uptime: {history.summary.wan_uptime_pct}%
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-1.5">
+              {(["24h", "7d", "30d"] as const).map((r) => (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setHistoryRange(r)}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-semibold cursor-pointer ${
+                    historyRange === r
+                      ? "bg-slate-900 text-white"
+                      : "bg-slate-100 text-slate-600 hover:bg-slate-200"
+                  }`}
+                >
+                  {r}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+            <TrendChart
+              title={t("telemetryCpuRamChart")}
+              timestamps={history.samples.map((s) => s.ts_epoch)}
+              minY={0}
+              maxY={100}
+              series={[
+                { key: "cpu", label: "CPU", color: "#10b981", unit: "%", values: history.samples.map((s) => s.cpu_pct) },
+                { key: "mem", label: "RAM", color: "#0284c7", unit: "%", values: history.samples.map((s) => s.mem_pct) },
+              ]}
+            />
+            <TrendChart
+              title={t("telemetryTempChart")}
+              timestamps={history.samples.map((s) => s.ts_epoch)}
+              minY={20}
+              maxY={85}
+              series={[
+                { key: "temp", label: "SoC Temp", color: "#f59e0b", unit: "°C", values: history.samples.map((s) => s.temp_c) },
+              ]}
+            />
+          </div>
+        </div>
+      )}
 
       {/* Installed Feature Modules */}
       <div className="space-y-3">

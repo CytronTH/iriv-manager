@@ -287,6 +287,31 @@ DEFAULT_UPDATER_CONFIG: dict[str, Any] = {
     "github_repo": "CytronTH/iriv-manager",
 }
 
+DEFAULT_SMS_REMOTE_CONFIG: dict[str, Any] = {
+    "enabled": False,
+    "whitelist": [],
+    "pin": "",
+    "allow_status": True,
+    "allow_reboot": True,
+    "allow_4g_reset": True,
+    "allow_tunnel": True,
+    "poll_interval_seconds": 20,
+}
+
+DEFAULT_TELEMETRY_CONFIG: dict[str, Any] = {
+    "enabled": True,
+    "sample_interval_seconds": 60,
+    "quota_enabled": False,
+    "quota_gb": 20.0,
+    "reset_day": 1,
+    "warn_percent": 80,
+    "crit_percent": 95,
+}
+
+DEFAULT_SERVICES_CONFIG: dict[str, Any] = {
+    "pinned_units": [],
+}
+
 
 DEFAULT_ALARM_RULES: list[dict[str, Any]] = [
     {
@@ -417,6 +442,22 @@ DEFAULT_ALARM_RULES: list[dict[str, Any]] = [
         "buzzer_pattern": "double",
         "buzzer_repeat_interval": 0,
     },
+    {
+        "name": "SIM Monthly Data Quota Warning",
+        "enabled": 0,
+        "metric": "sim_data_used_percent",
+        "operator": ">=",
+        "threshold": 85.0,
+        "duration_seconds": 10,
+        "cooldown_seconds": 3600,
+        "severity": "warning",
+        "oled_title": "SIM QUOTA",
+        "oled_message": "Data Used: {value}%\nLimit: {threshold}%",
+        "show_on_oled": 1,
+        "oled_ttl_seconds": 30,
+        "buzzer_pattern": "double",
+        "buzzer_repeat_interval": 0,
+    },
 ]
 
 
@@ -512,14 +553,94 @@ class Database:
                     oled_ttl_seconds INTEGER NOT NULL DEFAULT 0,
                     buzzer_pattern TEXT NOT NULL DEFAULT 'alarm',
                     buzzer_repeat_interval INTEGER NOT NULL DEFAULT 0,
+                    notify_channel_ids_json TEXT NOT NULL DEFAULT '[]',
                     created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS notification_channels (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    name TEXT NOT NULL,
+                    channel_type TEXT NOT NULL,
+                    enabled INTEGER NOT NULL DEFAULT 1,
+                    config_json TEXT NOT NULL DEFAULT '{}',
+                    events_json TEXT NOT NULL DEFAULT '["alarm","watchdog"]',
+                    min_severity TEXT NOT NULL DEFAULT 'warning',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS notification_queue (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    channel_id INTEGER NOT NULL,
+                    channel_name TEXT NOT NULL DEFAULT '',
+                    channel_type TEXT NOT NULL DEFAULT '',
+                    event_type TEXT NOT NULL,
+                    severity TEXT NOT NULL DEFAULT 'warning',
+                    title TEXT NOT NULL,
+                    message TEXT NOT NULL,
+                    payload_json TEXT NOT NULL DEFAULT '{}',
+                    status TEXT NOT NULL DEFAULT 'pending',
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    max_attempts INTEGER NOT NULL DEFAULT 10,
+                    next_retry_at TEXT,
+                    last_error TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    sent_at TEXT
+                );
+
+                CREATE TABLE IF NOT EXISTS sms_messages (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    direction TEXT NOT NULL,
+                    phone TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'ok',
+                    command_executed TEXT NOT NULL DEFAULT '',
+                    modem_index INTEGER,
+                    created_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS telemetry_samples (
+                    resolution TEXT NOT NULL,
+                    ts_epoch INTEGER NOT NULL,
+                    cpu_pct REAL,
+                    mem_pct REAL,
+                    disk_pct REAL,
+                    temp_c REAL,
+                    rsrp REAL,
+                    sinr REAL,
+                    cellular_up INTEGER NOT NULL DEFAULT 0,
+                    wan_up INTEGER NOT NULL DEFAULT 0,
+                    cell_rx_bytes INTEGER NOT NULL DEFAULT 0,
+                    cell_tx_bytes INTEGER NOT NULL DEFAULT 0,
+                    PRIMARY KEY (resolution, ts_epoch)
+                );
+
+                CREATE TABLE IF NOT EXISTS sim_data_usage (
+                    billing_cycle TEXT PRIMARY KEY,
+                    rx_bytes INTEGER NOT NULL DEFAULT 0,
+                    tx_bytes INTEGER NOT NULL DEFAULT 0,
+                    last_iface_rx INTEGER NOT NULL DEFAULT 0,
+                    last_iface_tx INTEGER NOT NULL DEFAULT 0,
                     updated_at TEXT NOT NULL
                 );
 
                 CREATE INDEX IF NOT EXISTS idx_event_logs_ts ON event_logs(timestamp DESC);
                 CREATE INDEX IF NOT EXISTS idx_event_logs_cat ON event_logs(category);
+                CREATE INDEX IF NOT EXISTS idx_notif_queue_status ON notification_queue(status, next_retry_at);
+                CREATE INDEX IF NOT EXISTS idx_sms_messages_ts ON sms_messages(id DESC);
+                CREATE INDEX IF NOT EXISTS idx_telemetry_res_ts ON telemetry_samples(resolution, ts_epoch DESC);
                 """
             )
+            # Safe additive column migrations for existing v1.1 SQLite DBs
+            alarm_cols = {
+                str(r["name"])
+                for r in cur.execute("PRAGMA table_info(alarm_rules)").fetchall()
+            }
+            if "notify_channel_ids_json" not in alarm_cols:
+                cur.execute(
+                    "ALTER TABLE alarm_rules ADD COLUMN notify_channel_ids_json TEXT NOT NULL DEFAULT '[]'"
+                )
             now = utc_now_iso()
 
             # Seed default admin if none exists
@@ -590,6 +711,24 @@ class Database:
                 cur.execute(
                     "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
                     ("updater", json.dumps(DEFAULT_UPDATER_CONFIG), now),
+                )
+
+            if cur.execute("SELECT key FROM settings WHERE key = 'sms_remote'").fetchone() is None:
+                cur.execute(
+                    "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    ("sms_remote", json.dumps(DEFAULT_SMS_REMOTE_CONFIG), now),
+                )
+
+            if cur.execute("SELECT key FROM settings WHERE key = 'telemetry'").fetchone() is None:
+                cur.execute(
+                    "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    ("telemetry", json.dumps(DEFAULT_TELEMETRY_CONFIG), now),
+                )
+
+            if cur.execute("SELECT key FROM settings WHERE key = 'services_config'").fetchone() is None:
+                cur.execute(
+                    "INSERT INTO settings (key, value_json, updated_at) VALUES (?, ?, ?)",
+                    ("services_config", json.dumps(DEFAULT_SERVICES_CONFIG), now),
                 )
 
             # Seed Thai carrier presets if empty
@@ -903,6 +1042,12 @@ class Database:
         d = dict(row)
         d["enabled"] = bool(d["enabled"])
         d["show_on_oled"] = bool(d["show_on_oled"])
+        raw_ids = d.pop("notify_channel_ids_json", "[]")
+        try:
+            parsed = json.loads(raw_ids or "[]")
+            d["notify_channel_ids"] = [int(x) for x in parsed if isinstance(x, (int, str)) and str(x).isdigit()]
+        except Exception:
+            d["notify_channel_ids"] = []
         return d
 
     def list_alarm_rules(self) -> list[dict[str, Any]]:
@@ -917,6 +1062,7 @@ class Database:
 
     def create_alarm_rule(self, data: dict[str, Any]) -> dict[str, Any]:
         now = utc_now_iso()
+        notify_ids = [int(x) for x in (data.get("notify_channel_ids") or [])]
         with self._lock:
             cur = self._conn.execute(
                 """
@@ -924,8 +1070,8 @@ class Database:
                     name, enabled, metric, operator, threshold, duration_seconds,
                     cooldown_seconds, severity, oled_title, oled_message,
                     show_on_oled, oled_ttl_seconds, buzzer_pattern,
-                    buzzer_repeat_interval, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    buzzer_repeat_interval, notify_channel_ids_json, created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     data["name"],
@@ -942,6 +1088,7 @@ class Database:
                     int(data.get("oled_ttl_seconds", 0)),
                     data.get("buzzer_pattern", "alarm"),
                     int(data.get("buzzer_repeat_interval", 0)),
+                    json.dumps(notify_ids),
                     now,
                     now,
                 ),
@@ -954,6 +1101,11 @@ class Database:
         if existing is None:
             return None
         now = utc_now_iso()
+        notify_ids = (
+            [int(x) for x in data["notify_channel_ids"]]
+            if "notify_channel_ids" in data and data["notify_channel_ids"] is not None
+            else list(existing.get("notify_channel_ids") or [])
+        )
         with self._lock:
             self._conn.execute(
                 """
@@ -962,7 +1114,7 @@ class Database:
                     duration_seconds = ?, cooldown_seconds = ?, severity = ?,
                     oled_title = ?, oled_message = ?, show_on_oled = ?,
                     oled_ttl_seconds = ?, buzzer_pattern = ?,
-                    buzzer_repeat_interval = ?, updated_at = ?
+                    buzzer_repeat_interval = ?, notify_channel_ids_json = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -980,6 +1132,7 @@ class Database:
                     int(data.get("oled_ttl_seconds", existing["oled_ttl_seconds"])),
                     data.get("buzzer_pattern", existing["buzzer_pattern"]),
                     int(data.get("buzzer_repeat_interval", existing["buzzer_repeat_interval"])),
+                    json.dumps(notify_ids),
                     now,
                     rule_id,
                 ),
@@ -992,3 +1145,467 @@ class Database:
             cur = self._conn.execute("DELETE FROM alarm_rules WHERE id = ?", (rule_id,))
             self._conn.commit()
             return cur.rowcount > 0
+
+    def list_all_settings(self) -> dict[str, Any]:
+        with self._lock:
+            rows = self._conn.execute("SELECT key, value_json FROM settings").fetchall()
+            return {str(r["key"]): json.loads(r["value_json"]) for r in rows}
+
+    # ── Notification Channels ─────────────────────────────────────────────
+    @staticmethod
+    def _row_to_notification_channel(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["enabled"] = bool(d["enabled"])
+        d["config"] = json.loads(d.pop("config_json", "{}") or "{}")
+        d["events"] = json.loads(d.pop("events_json", '["alarm","watchdog"]') or '["alarm","watchdog"]')
+        return d
+
+    def list_notification_channels(self) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM notification_channels ORDER BY id ASC").fetchall()
+            return [self._row_to_notification_channel(r) for r in rows]
+
+    def get_notification_channel(self, channel_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM notification_channels WHERE id = ?",
+                (channel_id,),
+            ).fetchone()
+            return self._row_to_notification_channel(row) if row else None
+
+    def create_notification_channel(self, data: dict[str, Any]) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO notification_channels (
+                    name, channel_type, enabled, config_json, events_json, min_severity,
+                    created_at, updated_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    data["name"],
+                    data["channel_type"],
+                    1 if data.get("enabled", True) else 0,
+                    json.dumps(data.get("config") or {}, ensure_ascii=False),
+                    json.dumps(data.get("events") or ["alarm", "watchdog"]),
+                    data.get("min_severity", "warning"),
+                    now,
+                    now,
+                ),
+            )
+            self._conn.commit()
+            return self.get_notification_channel(int(cur.lastrowid))  # type: ignore[return-value]
+
+    def update_notification_channel(self, channel_id: int, data: dict[str, Any]) -> dict[str, Any] | None:
+        existing = self.get_notification_channel(channel_id)
+        if existing is None:
+            return None
+        now = utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE notification_channels
+                SET name = ?, channel_type = ?, enabled = ?, config_json = ?,
+                    events_json = ?, min_severity = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (
+                    data.get("name", existing["name"]),
+                    data.get("channel_type", existing["channel_type"]),
+                    1 if data.get("enabled", existing["enabled"]) else 0,
+                    json.dumps(data.get("config", existing["config"]), ensure_ascii=False),
+                    json.dumps(data.get("events", existing["events"])),
+                    data.get("min_severity", existing["min_severity"]),
+                    now,
+                    channel_id,
+                ),
+            )
+            self._conn.commit()
+            return self.get_notification_channel(channel_id)
+
+    def delete_notification_channel(self, channel_id: int) -> bool:
+        with self._lock:
+            cur = self._conn.execute("DELETE FROM notification_channels WHERE id = ?", (channel_id,))
+            self._conn.commit()
+            return cur.rowcount > 0
+
+    # ── Notification Queue ────────────────────────────────────────────────
+    @staticmethod
+    def _row_to_queue_item(row: sqlite3.Row) -> dict[str, Any]:
+        d = dict(row)
+        d["payload"] = json.loads(d.pop("payload_json", "{}") or "{}")
+        return d
+
+    def enqueue_notification(
+        self,
+        *,
+        channel_id: int,
+        channel_name: str,
+        channel_type: str,
+        event_type: str,
+        severity: str,
+        title: str,
+        message: str,
+        payload: dict[str, Any] | None = None,
+        max_attempts: int = 10,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO notification_queue (
+                    channel_id, channel_name, channel_type, event_type, severity,
+                    title, message, payload_json, status, attempts, max_attempts,
+                    next_retry_at, last_error, created_at, sent_at
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'pending', 0, ?, ?, '', ?, NULL)
+                """,
+                (
+                    channel_id,
+                    channel_name,
+                    channel_type,
+                    event_type,
+                    severity,
+                    title,
+                    message,
+                    json.dumps(payload or {}, ensure_ascii=False),
+                    max_attempts,
+                    now,
+                    now,
+                ),
+            )
+            self._conn.execute(
+                """
+                DELETE FROM notification_queue
+                WHERE id NOT IN (SELECT id FROM notification_queue ORDER BY id DESC LIMIT 1000)
+                """
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM notification_queue WHERE id = ?", (int(cur.lastrowid),)).fetchone()
+            return self._row_to_queue_item(row)  # type: ignore[arg-type]
+
+    def list_notification_queue(self, limit: int = 100, status: str | None = None) -> list[dict[str, Any]]:
+        params: list[Any] = []
+        where = ""
+        if status and status.lower() != "all":
+            where = "WHERE status = ?"
+            params.append(status.lower())
+        params.append(max(1, min(limit, 500)))
+        with self._lock:
+            rows = self._conn.execute(
+                f"SELECT * FROM notification_queue {where} ORDER BY id DESC LIMIT ?",
+                tuple(params),
+            ).fetchall()
+            return [self._row_to_queue_item(r) for r in rows]
+
+    def get_due_notifications(self, now_iso: str, limit: int = 20) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM notification_queue
+                WHERE status IN ('pending', 'failed')
+                  AND (next_retry_at IS NULL OR next_retry_at <= ?)
+                ORDER BY id ASC
+                LIMIT ?
+                """,
+                (now_iso, limit),
+            ).fetchall()
+            return [self._row_to_queue_item(r) for r in rows]
+
+    def update_notification_queue_item(
+        self,
+        item_id: int,
+        *,
+        status: str,
+        attempts: int,
+        next_retry_at: str | None = None,
+        last_error: str = "",
+        sent_at: str | None = None,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                UPDATE notification_queue
+                SET status = ?, attempts = ?, next_retry_at = ?, last_error = ?, sent_at = ?
+                WHERE id = ?
+                """,
+                (status, attempts, next_retry_at, last_error, sent_at, item_id),
+            )
+            self._conn.commit()
+
+    def reset_failed_notifications(self) -> int:
+        now = utc_now_iso()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                UPDATE notification_queue
+                SET status = 'pending', next_retry_at = ?
+                WHERE status IN ('failed', 'pending')
+                """,
+                (now,),
+            )
+            self._conn.commit()
+            return int(cur.rowcount)
+
+    # ── SMS Messages ──────────────────────────────────────────────────────
+    def add_sms_message(
+        self,
+        *,
+        direction: str,
+        phone: str,
+        body: str,
+        status: str = "ok",
+        command_executed: str = "",
+        modem_index: int | None = None,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock:
+            cur = self._conn.execute(
+                """
+                INSERT INTO sms_messages (direction, phone, body, status, command_executed, modem_index, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (direction, phone, body, status, command_executed, modem_index, now),
+            )
+            self._conn.execute(
+                "DELETE FROM sms_messages WHERE id NOT IN (SELECT id FROM sms_messages ORDER BY id DESC LIMIT 500)"
+            )
+            self._conn.commit()
+            row = self._conn.execute("SELECT * FROM sms_messages WHERE id = ?", (int(cur.lastrowid),)).fetchone()
+            return dict(row)  # type: ignore[arg-type]
+
+    def list_sms_messages(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM sms_messages ORDER BY id DESC LIMIT ?",
+                (max(1, min(limit, 500)),),
+            ).fetchall()
+            return [dict(r) for r in rows]
+
+    # ── Telemetry Ring Buffer & SIM Data Usage ────────────────────────────
+    def insert_telemetry_sample(
+        self,
+        *,
+        resolution: str,
+        ts_epoch: int,
+        cpu_pct: float | None,
+        mem_pct: float | None,
+        disk_pct: float | None,
+        temp_c: float | None,
+        rsrp: float | None,
+        sinr: float | None,
+        cellular_up: bool,
+        wan_up: bool,
+        cell_rx_bytes: int,
+        cell_tx_bytes: int,
+    ) -> None:
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO telemetry_samples (
+                    resolution, ts_epoch, cpu_pct, mem_pct, disk_pct, temp_c,
+                    rsrp, sinr, cellular_up, wan_up, cell_rx_bytes, cell_tx_bytes
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    resolution,
+                    int(ts_epoch),
+                    cpu_pct,
+                    mem_pct,
+                    disk_pct,
+                    temp_c,
+                    rsrp,
+                    sinr,
+                    1 if cellular_up else 0,
+                    1 if wan_up else 0,
+                    int(cell_rx_bytes),
+                    int(cell_tx_bytes),
+                ),
+            )
+            self._conn.commit()
+
+    def list_telemetry_samples(self, resolution: str, since_epoch: int, limit: int = 1500) -> list[dict[str, Any]]:
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT * FROM telemetry_samples
+                WHERE resolution = ? AND ts_epoch >= ?
+                ORDER BY ts_epoch ASC
+                LIMIT ?
+                """,
+                (resolution, int(since_epoch), max(1, min(limit, 2000))),
+            ).fetchall()
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                d = dict(r)
+                d["cellular_up"] = bool(d["cellular_up"])
+                d["wan_up"] = bool(d["wan_up"])
+                out.append(d)
+            return out
+
+    def count_telemetry_samples(self, resolution: str) -> int:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) AS cnt FROM telemetry_samples WHERE resolution = ?",
+                (resolution,),
+            ).fetchone()
+            return int(row["cnt"]) if row else 0
+
+    def prune_telemetry_samples(self, resolution: str, older_than_epoch: int) -> int:
+        with self._lock:
+            cur = self._conn.execute(
+                "DELETE FROM telemetry_samples WHERE resolution = ? AND ts_epoch < ?",
+                (resolution, int(older_than_epoch)),
+            )
+            self._conn.commit()
+            return int(cur.rowcount)
+
+    def get_sim_data_usage(self, billing_cycle: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM sim_data_usage WHERE billing_cycle = ?",
+                (billing_cycle,),
+            ).fetchone()
+            return dict(row) if row else None
+
+    def upsert_sim_data_usage(
+        self,
+        billing_cycle: str,
+        *,
+        rx_bytes: int,
+        tx_bytes: int,
+        last_iface_rx: int,
+        last_iface_tx: int,
+    ) -> dict[str, Any]:
+        now = utc_now_iso()
+        with self._lock:
+            self._conn.execute(
+                """
+                INSERT INTO sim_data_usage (billing_cycle, rx_bytes, tx_bytes, last_iface_rx, last_iface_tx, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(billing_cycle) DO UPDATE SET
+                    rx_bytes = excluded.rx_bytes,
+                    tx_bytes = excluded.tx_bytes,
+                    last_iface_rx = excluded.last_iface_rx,
+                    last_iface_tx = excluded.last_iface_tx,
+                    updated_at = excluded.updated_at
+                """,
+                (billing_cycle, int(rx_bytes), int(tx_bytes), int(last_iface_rx), int(last_iface_tx), now),
+            )
+            self._conn.commit()
+            return self.get_sim_data_usage(billing_cycle)  # type: ignore[return-value]
+
+    def reset_sim_data_usage(self, billing_cycle: str, last_iface_rx: int = 0, last_iface_tx: int = 0) -> dict[str, Any]:
+        return self.upsert_sim_data_usage(
+            billing_cycle,
+            rx_bytes=0,
+            tx_bytes=0,
+            last_iface_rx=last_iface_rx,
+            last_iface_tx=last_iface_tx,
+        )
+
+    # ── Transactional Restore Helpers (Config Backup/Clone) ───────────────
+    def replace_apn_profiles(self, profiles: list[dict[str, Any]]) -> int:
+        now = utc_now_iso()
+        with self._lock:
+            self._conn.execute("DELETE FROM apn_profiles")
+            count = 0
+            has_active = any(bool(p.get("is_active")) for p in profiles)
+            for idx, p in enumerate(profiles):
+                is_active = 1 if (bool(p.get("is_active")) or (not has_active and idx == 0)) else 0
+                self._conn.execute(
+                    """
+                    INSERT INTO apn_profiles (
+                        name, carrier, apn, pdp_type, auth_type, username, password,
+                        static_pdp_ip, network_mode, roaming_enabled, is_preset, is_active,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        p["name"],
+                        p.get("carrier", ""),
+                        p["apn"],
+                        p.get("pdp_type", "IP"),
+                        p.get("auth_type", "NONE"),
+                        p.get("username", ""),
+                        p.get("password", ""),
+                        p.get("static_pdp_ip", ""),
+                        p.get("network_mode", "AUTO"),
+                        1 if p.get("roaming_enabled", False) else 0,
+                        1 if p.get("is_preset", False) else 0,
+                        is_active,
+                        now,
+                        now,
+                    ),
+                )
+                count += 1
+            self._conn.commit()
+            return count
+
+    def replace_alarm_rules(self, rules: list[dict[str, Any]]) -> int:
+        now = utc_now_iso()
+        with self._lock:
+            self._conn.execute("DELETE FROM alarm_rules")
+            count = 0
+            for r in rules:
+                notify_ids = [int(x) for x in (r.get("notify_channel_ids") or [])]
+                self._conn.execute(
+                    """
+                    INSERT INTO alarm_rules (
+                        name, enabled, metric, operator, threshold, duration_seconds,
+                        cooldown_seconds, severity, oled_title, oled_message,
+                        show_on_oled, oled_ttl_seconds, buzzer_pattern,
+                        buzzer_repeat_interval, notify_channel_ids_json, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        r["name"],
+                        1 if r.get("enabled", False) else 0,
+                        r["metric"],
+                        r.get("operator", ">="),
+                        float(r.get("threshold", 0.0)),
+                        int(r.get("duration_seconds", 10)),
+                        int(r.get("cooldown_seconds", 120)),
+                        r.get("severity", "warning"),
+                        r.get("oled_title", "ALARM"),
+                        r.get("oled_message", ""),
+                        1 if r.get("show_on_oled", True) else 0,
+                        int(r.get("oled_ttl_seconds", 0)),
+                        r.get("buzzer_pattern", "alarm"),
+                        int(r.get("buzzer_repeat_interval", 0)),
+                        json.dumps(notify_ids),
+                        now,
+                        now,
+                    ),
+                )
+                count += 1
+            self._conn.commit()
+            return count
+
+    def replace_notification_channels(self, channels: list[dict[str, Any]]) -> int:
+        now = utc_now_iso()
+        with self._lock:
+            self._conn.execute("DELETE FROM notification_channels")
+            count = 0
+            for ch in channels:
+                self._conn.execute(
+                    """
+                    INSERT INTO notification_channels (
+                        name, channel_type, enabled, config_json, events_json, min_severity,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        ch["name"],
+                        ch["channel_type"],
+                        1 if ch.get("enabled", True) else 0,
+                        json.dumps(ch.get("config") or {}, ensure_ascii=False),
+                        json.dumps(ch.get("events") or ["alarm", "watchdog"]),
+                        ch.get("min_severity", "warning"),
+                        now,
+                        now,
+                    ),
+                )
+                count += 1
+            self._conn.commit()
+            return count

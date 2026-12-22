@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import time
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Awaitable, Callable
 
 from app.database import Database
 from app.modules.cellular.modem_service import ModemService
@@ -20,10 +20,12 @@ class WatchdogService:
         db: Database,
         modem: ModemService,
         network: NetworkManagerAdapter,
+        on_event: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self.db = db
         self.modem = modem
         self.network = network
+        self._on_event = on_event
         self._task: asyncio.Task[None] | None = None
         self._stop_event = asyncio.Event()
         self._check_lock = asyncio.Lock()
@@ -151,11 +153,20 @@ class WatchdogService:
 
             if ok:
                 if self.consecutive_failures > 0 or self.recovery_stage > 0:
+                    prev_fails = self.consecutive_failures
+                    prev_stage = self.recovery_stage
                     self.db.add_log(
                         "INFO",
                         "WATCHDOG",
                         f"Cellular connectivity restored (ping {used_target} OK via {iface}, rtt={rtt}ms)",
-                        {"previous_failures": self.consecutive_failures, "previous_stage": self.recovery_stage, "interface": iface},
+                        {"previous_failures": prev_fails, "previous_stage": prev_stage, "interface": iface},
+                    )
+                    await self._emit_event(
+                        "watchdog_restored",
+                        severity="info",
+                        title="4G Connectivity Restored",
+                        message=f"Cellular link restored via {iface} (ping {used_target} OK, rtt={rtt}ms)",
+                        payload={"previous_failures": prev_fails, "previous_stage": prev_stage, "interface": iface},
                     )
                 self.consecutive_failures = 0
                 self.recovery_stage = 0
@@ -227,9 +238,48 @@ class WatchdogService:
             self.last_hard_reset_monotonic = now
             self.last_action = "LEVEL_3_GPIO_HARD_RESET"
             self.db.add_log("ERROR", "WATCHDOG", "Recovery Level 3: IRIV GPIO 6 Hardware Power Cycle")
+            await self._emit_event(
+                "watchdog_hard_reset",
+                severity="critical",
+                title="Watchdog Level 3 GPIO Hard Reset",
+                message=f"Cellular link down on {iface}; triggering IRIV GPIO 6 modem hardware power cycle.",
+                payload={"interface": iface, "stage": 3},
+            )
             await self.modem.hard_reset_gpio()
             self.consecutive_failures = 0
             return
 
         self.last_action = "RECOVERY_EXHAUSTED"
         self.db.add_log("ERROR", "WATCHDOG", "All enabled recovery levels exhausted; awaiting manual intervention")
+        await self._emit_event(
+            "watchdog_exhausted",
+            severity="critical",
+            title="Watchdog Recovery Exhausted",
+            message=f"All recovery stages exhausted on {iface}; manual check required.",
+            payload={"interface": iface, "stage": self.recovery_stage},
+        )
+
+    async def _emit_event(
+        self,
+        kind: str,
+        *,
+        severity: str,
+        title: str,
+        message: str,
+        payload: dict[str, Any] | None = None,
+    ) -> None:
+        if self._on_event is None:
+            return
+        try:
+            await self._on_event(
+                {
+                    "kind": kind,
+                    "event_type": "watchdog",
+                    "severity": severity,
+                    "title": title,
+                    "message": message,
+                    "payload": payload or {},
+                }
+            )
+        except Exception:
+            pass

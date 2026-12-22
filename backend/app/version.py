@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 DEFAULT_GITHUB_REPO = "CytronTH/iriv-manager"
 DEFAULT_BRANCH = "main"
 

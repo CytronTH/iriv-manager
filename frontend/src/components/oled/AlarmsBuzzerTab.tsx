@@ -19,6 +19,7 @@ import {
   type AlarmRule,
   type AlarmsOverview,
   type BuzzerPatternName,
+  type NotificationChannel,
   type OledBuzzerConfig,
 } from "../../api/client";
 import { useI18n } from "../../i18n";
@@ -32,6 +33,7 @@ const METRIC_OPTIONS: { value: AlarmMetricName; label: string; unit: string }[] 
   { value: "cellular_rsrp", label: "4G Signal RSRP", unit: "dBm" },
   { value: "watchdog_failures", label: "Watchdog Ping Failures", unit: "" },
   { value: "eth0_up", label: "Ethernet eth0 Link (1=Up, 0=Down)", unit: "" },
+  { value: "sim_data_used_percent", label: "Monthly SIM Data Quota Used", unit: "%" },
 ];
 
 const OPERATOR_OPTIONS: AlarmOperatorName[] = [">=", ">", "<=", "<", "==", "!="];
@@ -64,6 +66,7 @@ const EMPTY_RULE_DRAFT: RuleDraft = {
   oled_ttl_seconds: 0,
   buzzer_pattern: "alarm",
   buzzer_repeat_interval: 15,
+  notify_channel_ids: [],
 };
 
 interface AlarmsBuzzerTabProps {
@@ -85,6 +88,7 @@ export const AlarmsBuzzerTab: React.FC<AlarmsBuzzerTabProps> = ({
 }) => {
   const { t } = useI18n();
   const [overview, setOverview] = useState<AlarmsOverview | null>(null);
+  const [notifChannels, setNotifChannels] = useState<NotificationChannel[]>([]);
   const [busy, setBusy] = useState(false);
 
   // Rule Editor Modal/Inline State
@@ -101,8 +105,12 @@ export const AlarmsBuzzerTab: React.FC<AlarmsBuzzerTabProps> = ({
 
   const loadAlarms = useCallback(async () => {
     try {
-      const data = await api.getOledAlarms();
+      const [data, chRes] = await Promise.all([
+        api.getOledAlarms(),
+        api.listNotificationChannels().catch(() => ({ channels: [] })),
+      ]);
       setOverview(data);
+      setNotifChannels(chRes.channels);
     } catch {
       // ignore transient errors
     }
@@ -736,6 +744,41 @@ export const AlarmsBuzzerTab: React.FC<AlarmsBuzzerTabProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* External Notification Routing (v1.2) */}
+            {notifChannels.length > 0 && (
+              <div className="pt-2 border-t border-slate-200/80 space-y-1.5">
+                <label className="block font-medium text-slate-700">
+                  External Alert Channels (leave unchecked to broadcast to all matching enabled channels)
+                </label>
+                <div className="flex flex-wrap gap-2">
+                  {notifChannels.map((ch) => {
+                    const selected = (ruleDraft.notify_channel_ids || []).includes(ch.id);
+                    return (
+                      <label
+                        key={ch.id}
+                        className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] cursor-pointer ${
+                          selected
+                            ? "bg-emerald-50 border-emerald-300 text-emerald-900 font-semibold"
+                            : "bg-white border-slate-200 text-slate-600"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={selected}
+                          onChange={() => {
+                            const cur = ruleDraft.notify_channel_ids || [];
+                            const next = selected ? cur.filter((x) => x !== ch.id) : [...cur, ch.id];
+                            setRuleDraft({ ...ruleDraft, notify_channel_ids: next });
+                          }}
+                        />
+                        {ch.name} ({ch.channel_type})
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="flex justify-end gap-2 pt-1">
               <button

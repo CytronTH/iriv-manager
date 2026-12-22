@@ -72,6 +72,7 @@ class OledService:
         mode: str = "mock",
         nodered_search_globs: list[str] | None = None,
         mock_nodered_active_provider: Callable[[], bool] | None = None,
+        quota_percent_provider: Callable[[], float | None] | None = None,
     ) -> None:
         self.db = db
         self.system = system
@@ -84,6 +85,7 @@ class OledService:
         self.web_port = web_port
         self.mode = mode
         self._mock = mode == "mock"
+        self._quota_percent_provider = quota_percent_provider
 
         self.renderer = OledRenderer()
         self.nodered = NodeRedOledManager(
@@ -684,6 +686,10 @@ class OledService:
         wd_fails = float(wd.get("consecutive_failures") or 0)
 
         temp_raw = sys_info.get("temperature_c")
+        sim_quota_pct: float | None = None
+        if callable(self._quota_percent_provider):
+            with contextlib.suppress(Exception):
+                sim_quota_pct = self._quota_percent_provider()
         return {
             "temperature_c": float(temp_raw) if temp_raw is not None else None,
             "cpu_percent": float(sys_info.get("cpu_percent") or 0.0),
@@ -693,6 +699,7 @@ class OledService:
             "cellular_rsrp": rsrp_val,
             "watchdog_failures": wd_fails,
             "eth0_up": eth0_up,
+            "sim_data_used_percent": sim_quota_pct,
         }
 
     async def _render_loop(self) -> None:

@@ -217,6 +217,64 @@ class BaseModemDriver:
     async def soft_reboot(self) -> ATResponse:
         return await self.send_raw("AT+CFUN=1,1", timeout=8.0)
 
+    # ── SMS (3GPP TS 27.005) ──────────────────────────────────────────────
+    async def send_sms(self, phone: str, body: str, timeout: float = 15.0) -> ATResponse:
+        return await self.transport.send_sms_at(phone, body, timeout=timeout)
+
+    @staticmethod
+    def _decode_maybe_ucs2(raw: str) -> str:
+        s = raw.strip()
+        if len(s) >= 4 and len(s) % 4 == 0 and re.fullmatch(r"[0-9A-Fa-f]+", s):
+            try:
+                decoded = bytes.fromhex(s).decode("utf-16-be")
+                if any(ord(c) >= 32 for c in decoded):
+                    return decoded
+            except Exception:
+                pass
+        return s
+
+    async def list_sms(self, status_filter: str = "ALL") -> list[dict[str, Any]]:
+        await self.send_raw("AT+CMGF=1", timeout=3.0)
+        resp = await self.send_raw(f'AT+CMGL="{status_filter}"', timeout=8.0)
+        if not resp.ok:
+            return []
+        messages: list[dict[str, Any]] = []
+        i = 0
+        lines = resp.lines
+        while i < len(lines):
+            line = lines[i]
+            m = re.match(
+                r'^\+CMGL:\s*(\d+)\s*,\s*"([^"]*)"\s*,\s*"([^"]*)"\s*,\s*"[^"]*"\s*,\s*"([^"]*)"',
+                line,
+            )
+            if m:
+                idx = int(m.group(1))
+                stat = m.group(2)
+                sender = self._decode_maybe_ucs2(m.group(3))
+                ts = m.group(4)
+                body_lines: list[str] = []
+                j = i + 1
+                while j < len(lines) and not lines[j].startswith("+CMGL:"):
+                    body_lines.append(lines[j])
+                    j += 1
+                raw_body = "\n".join(body_lines).strip()
+                messages.append(
+                    {
+                        "index": idx,
+                        "status": stat,
+                        "phone": sender,
+                        "timestamp": ts,
+                        "body": self._decode_maybe_ucs2(raw_body),
+                    }
+                )
+                i = j
+            else:
+                i += 1
+        return messages
+
+    async def delete_sms(self, index: int) -> ATResponse:
+        return await self.send_raw(f"AT+CMGD={int(index)}", timeout=5.0)
+
     # ── Static Parsers ────────────────────────────────────────────────────
     @staticmethod
     def _first_value(resp: ATResponse) -> str:

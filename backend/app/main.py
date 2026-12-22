@@ -16,6 +16,8 @@ from app.api.deps import AppContainer, get_container
 from app.config import AppConfig, load_config
 from app.core.security import LoginRateLimiter
 from app.database import Database
+from app.modules.backup import router as backup_router
+from app.modules.backup.backup_service import BackupService
 from app.modules.cellular.board_network_service import BoardNetworkService
 from app.modules.cellular.gpio_power import GpioPowerController
 from app.modules.cellular.modem_service import ModemService
@@ -30,14 +32,21 @@ from app.modules.cellular.routers import (
     watchdog as cellular_watchdog,
 )
 from app.modules.cellular.watchdog_service import WatchdogService
+from app.modules.notifications import router as notifications_router
+from app.modules.notifications.notification_service import NotificationService
 from app.modules.oled import router as oled_router
 from app.modules.oled.oled_service import OledService
 from app.modules.remote import router as remote_router
 from app.modules.remote.terminal_service import WebTerminalManager
 from app.modules.remote.tunnel_service import CloudflareTunnelService
+from app.modules.services import router as services_router
+from app.modules.services.docker_manager import DockerManager
+from app.modules.services.service_manager import SystemdServiceManager
 from app.modules.system import router as system_router
 from app.modules.system.nodered_service import NodeRedServiceManager
 from app.modules.system.system_service import SystemService
+from app.modules.telemetry import router as telemetry_router
+from app.modules.telemetry.telemetry_service import TelemetryService
 from app.modules.updater import router as updater_router
 from app.modules.updater.updater_service import UpdaterService
 from app.version import APP_VERSION
@@ -87,6 +96,31 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
         on_session_ended=terminal_mgr.revoke_support_sessions,
     )
     updater_svc = UpdaterService(db=db, mode=cfg.mode)
+    telemetry_svc = TelemetryService(
+        db=db,
+        system=system_svc,
+        modem=modem_svc,
+        network=network_mgr,
+        watchdog=watchdog_svc,
+        mode=cfg.mode,
+    )
+    notifications_svc = NotificationService(
+        db=db,
+        system=system_svc,
+        modem=modem_svc,
+        tunnel=tunnel_svc,
+        mode=cfg.mode,
+    )
+    backup_svc = BackupService(db=db, system=system_svc)
+    services_mgr = SystemdServiceManager(db=db, mode=cfg.mode)
+    docker_mgr = DockerManager(mode=cfg.mode)
+
+    def _get_sim_quota_pct() -> float | None:
+        q = telemetry_svc.get_quota_status()
+        if not (q.get("config") or {}).get("quota_enabled"):
+            return None
+        return float(q.get("used_percent") or 0.0)
+
     oled_svc = OledService(
         db=db,
         system=system_svc,
@@ -99,7 +133,10 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
         web_port=cfg.port,
         mode=cfg.mode,
         mock_nodered_active_provider=nodered_svc.is_mock_active,
+        quota_percent_provider=_get_sim_quota_pct,
     )
+    oled_svc.alarms._on_alarm_triggered = notifications_svc.handle_alarm_triggered
+    watchdog_svc._on_event = notifications_svc.handle_watchdog_event
     rate_limiter = LoginRateLimiter(max_attempts=5, window_seconds=300)
 
     container = AppContainer(
@@ -116,6 +153,11 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
         terminal=terminal_mgr,
         updater=updater_svc,
         oled=oled_svc,
+        telemetry=telemetry_svc,
+        notifications=notifications_svc,
+        backup=backup_svc,
+        services=services_mgr,
+        docker=docker_mgr,
         rate_limiter=rate_limiter,
     )
 
@@ -127,9 +169,13 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
         if start_watchdog:
             watchdog_svc.start()
             updater_svc.start()
+            telemetry_svc.start()
+            notifications_svc.start()
         try:
             yield
         finally:
+            await notifications_svc.stop()
+            await telemetry_svc.stop()
             await oled_svc.stop()
             await updater_svc.stop()
             await tunnel_svc.stop(reason="IRIV Manager shutting down")
@@ -185,6 +231,12 @@ def create_app(config: AppConfig | None = None, start_watchdog: bool = True) -> 
 
     # Feature Module: OLED Display Controller (/api/oled/*)
     app.include_router(oled_router.router)
+
+    # Feature Modules (v1.2): Telemetry, Unified Notifications/SMS, Backup/Clone, Services/Docker
+    app.include_router(telemetry_router.router)
+    app.include_router(notifications_router.router)
+    app.include_router(backup_router.router)
+    app.include_router(services_router.router)
 
     # Serve bundled React SPA if built
     static_dir: Path = cfg.static_dir

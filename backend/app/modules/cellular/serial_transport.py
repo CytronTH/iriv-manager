@@ -55,6 +55,8 @@ class ATTransport(Protocol):
 
     async def send_at(self, command: str, timeout: float = 5.0) -> ATResponse: ...
 
+    async def send_sms_at(self, phone: str, body: str, timeout: float = 15.0) -> ATResponse: ...
+
     async def close(self) -> None: ...
 
     def is_connected(self) -> bool: ...
@@ -284,6 +286,123 @@ class SerialATTransport:
     async def send_at(self, command: str, timeout: float = 5.0) -> ATResponse:
         async with self._lock:
             return await asyncio.to_thread(self._send_sync, command, timeout)
+
+    @staticmethod
+    def _encode_ucs2_hex(text: str) -> str:
+        return text.encode("utf-16-be").hex().upper()
+
+    def _send_sms_sync(self, phone: str, body: str, timeout: float) -> ATResponse:
+        start = time.monotonic()
+        clean_phone = "".join(ch for ch in phone.strip() if ch.isdigit() or ch == "+")
+        if not clean_phone:
+            return ATResponse(command="AT+CMGS", lines=[], raw="", ok=False, error="Invalid phone number")
+        try:
+            self._open_sync()
+        except Exception as exc:
+            return ATResponse(command="AT+CMGS", lines=[], raw="", ok=False, error=str(exc))
+
+        assert self._ser is not None
+        is_ascii = all(ord(ch) < 128 for ch in body)
+        try:
+            # Put modem in SMS text mode
+            r_fmt = self._send_sync("AT+CMGF=1", timeout=3.0)
+            if not r_fmt.ok:
+                return r_fmt
+
+            if is_ascii:
+                self._send_sync('AT+CSCS="GSM"', timeout=3.0)
+                self._send_sync("AT+CSMP=17,167,0,0", timeout=3.0)
+                dest = clean_phone
+                payload_bytes = body[:160].encode("ascii", errors="replace")
+            else:
+                self._send_sync('AT+CSCS="UCS2"', timeout=3.0)
+                self._send_sync("AT+CSMP=17,167,0,8", timeout=3.0)
+                dest = self._encode_ucs2_hex(clean_phone)
+                payload_bytes = self._encode_ucs2_hex(body[:70]).encode("ascii")
+
+            self._ser.reset_input_buffer()
+            cmd = f'AT+CMGS="{dest}"'
+            self._ser.write((cmd + "\r").encode("ascii"))
+            self._ser.flush()
+
+            # Wait up to 4s for '>' prompt
+            prompt_deadline = time.monotonic() + 4.0
+            prompt_buf = b""
+            got_prompt = False
+            while time.monotonic() < prompt_deadline:
+                chunk = self._ser.read(32)
+                if chunk:
+                    prompt_buf += chunk
+                    if b">" in prompt_buf:
+                        got_prompt = True
+                        break
+                    if b"ERROR" in prompt_buf:
+                        break
+
+            if not got_prompt:
+                self._ser.write(b"\x1b")  # ESC to abort SMS prompt safely
+                self._ser.flush()
+                return ATResponse(
+                    command=cmd,
+                    lines=[],
+                    raw=prompt_buf.decode("utf-8", errors="replace"),
+                    ok=False,
+                    error="Modem did not return SMS '>' prompt",
+                    duration_ms=int((time.monotonic() - start) * 1000),
+                )
+
+            self._ser.write(payload_bytes + b"\x1a")
+            self._ser.flush()
+
+            lines: list[str] = []
+            raw_chunks: list[str] = []
+            ok = False
+            error_msg: str | None = None
+            deadline = time.monotonic() + timeout
+            while time.monotonic() < deadline:
+                raw_line = self._ser.readline()
+                if not raw_line:
+                    continue
+                decoded = raw_line.decode("utf-8", errors="replace").strip()
+                if not decoded:
+                    continue
+                raw_chunks.append(decoded)
+                if decoded == "OK":
+                    ok = True
+                    break
+                if decoded == "ERROR" or any(decoded.startswith(p) for p in ERROR_PREFIXES):
+                    ok = False
+                    error_msg = decoded
+                    break
+                lines.append(decoded)
+            else:
+                error_msg = f"SMS send timeout after {timeout:.1f}s"
+
+            # Restore GSM charset so subsequent AT commands stay clean
+            if not is_ascii:
+                self._send_sync('AT+CSCS="GSM"', timeout=2.0)
+
+            return ATResponse(
+                command=cmd,
+                lines=lines,
+                raw="\n".join(raw_chunks),
+                ok=ok,
+                error=error_msg,
+                duration_ms=int((time.monotonic() - start) * 1000),
+            )
+        except Exception as exc:
+            return ATResponse(
+                command="AT+CMGS",
+                lines=[],
+                raw="",
+                ok=False,
+                error=str(exc),
+                duration_ms=int((time.monotonic() - start) * 1000),
+            )
+
+    async def send_sms_at(self, phone: str, body: str, timeout: float = 15.0) -> ATResponse:
+        async with self._lock:
+            return await asyncio.to_thread(self._send_sms_sync, phone, body, timeout)
 
     async def close(self) -> None:
         async with self._lock:

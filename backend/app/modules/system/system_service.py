@@ -51,6 +51,12 @@ class SystemService:
         self._board_profile_cache: dict[str, Any] | None = None
         self._last_power_action: dict[str, Any] | None = None
         self._pending_power_task: asyncio.Task[None] | None = None
+        # Mock state for v1.2 Hostname / Timezone / NTP / PCF85063 RTC
+        self._mock_hostname: str | None = None
+        self._mock_timezone: str = "Asia/Bangkok"
+        self._mock_ntp_enabled: bool = True
+        self._mock_rtc_drift_seconds: float = 1.4
+        self._mock_rtc_battery_ok: bool = True
 
     @staticmethod
     def _build_capabilities(board_family: BoardFamily, has_wifi: bool) -> dict[str, bool]:
@@ -312,7 +318,7 @@ class SystemService:
             }
         )
         return {
-            "hostname": "iriv-edgeai-01" if is_edgeai else "iriv-picontrol-01",
+            "hostname": self._mock_hostname or ("iriv-edgeai-01" if is_edgeai else "iriv-picontrol-01"),
             "board_family": profile["board_family"],
             "som_model": profile["som_model"],
             "board_sku": profile["board_sku"],
@@ -624,4 +630,346 @@ class SystemService:
             "temperature_c": self._read_temperature_c(),
             "system_uptime_seconds": self._read_uptime_seconds(),
             "service_uptime_seconds": int(time.monotonic() - self._started_at),
+        }
+
+    # ── System Identity, Timezone / NTP & Hardware RTC (v1.2) ─────────────
+    COMMON_TIMEZONES: list[str] = [
+        "Asia/Bangkok",
+        "Asia/Kuala_Lumpur",
+        "Asia/Singapore",
+        "Asia/Jakarta",
+        "Asia/Ho_Chi_Minh",
+        "Asia/Manila",
+        "Asia/Tokyo",
+        "Asia/Seoul",
+        "Asia/Shanghai",
+        "Asia/Taipei",
+        "Asia/Kolkata",
+        "Asia/Dubai",
+        "UTC",
+        "Europe/London",
+        "Europe/Berlin",
+        "America/New_York",
+        "America/Chicago",
+        "America/Los_Angeles",
+        "Australia/Sydney",
+    ]
+
+    def list_timezones(self) -> list[str]:
+        zones = list(self.COMMON_TIMEZONES)
+        if self.mode != "mock":
+            timedatectl = shutil.which("timedatectl")
+            if timedatectl:
+                try:
+                    proc = subprocess.run(
+                        [timedatectl, "list-timezones"],
+                        capture_output=True,
+                        text=True,
+                        timeout=4,
+                    )
+                    if proc.returncode == 0:
+                        for line in proc.stdout.splitlines():
+                            tz = line.strip()
+                            if tz and tz not in zones:
+                                zones.append(tz)
+                except Exception:
+                    pass
+        return zones
+
+    def _read_rtc_status_linux(self) -> dict[str, Any]:
+        profile = self._detect_board_profile()
+        has_pcf = self._has_pcf85063_rtc() or bool(profile["capabilities"].get("has_rtc_pcf85063"))
+        rtc_dev = self._dev_root / "rtc0"
+        present = rtc_dev.exists() or has_pcf
+        chip_name = ""
+        name_file = self._sys_root / "class" / "rtc" / "rtc0" / "name"
+        if name_file.is_file():
+            try:
+                chip_name = name_file.read_text(encoding="utf-8", errors="ignore").strip()
+            except Exception:
+                chip_name = ""
+        if not chip_name and has_pcf:
+            chip_name = "pcf85063"
+
+        rtc_time_iso: str | None = None
+        drift_seconds: float | None = None
+        battery_ok: bool | None = True if present else None
+
+        if present:
+            since_epoch = self._sys_root / "class" / "rtc" / "rtc0" / "since_epoch"
+            if since_epoch.is_file():
+                try:
+                    rtc_ep = int(since_epoch.read_text(encoding="utf-8").strip())
+                    now_ep = time.time()
+                    rtc_time_iso = datetime.fromtimestamp(rtc_ep, tz=timezone.utc).isoformat()
+                    drift_seconds = round(rtc_ep - now_ep, 2)
+                    # Uninitialized/dead battery RTC often resets to year 2000 or 1970
+                    if rtc_ep < 1_577_836_800:  # < 2020-01-01
+                        battery_ok = False
+                except Exception:
+                    pass
+            if rtc_time_iso is None:
+                hwclock = shutil.which("hwclock")
+                if hwclock:
+                    try:
+                        proc = subprocess.run(
+                            [hwclock, "--show", "--utc"],
+                            capture_output=True,
+                            text=True,
+                            timeout=3,
+                        )
+                        if proc.returncode == 0 and proc.stdout.strip():
+                            rtc_time_iso = proc.stdout.strip()
+                        else:
+                            battery_ok = False
+                    except Exception:
+                        pass
+
+        return {
+            "present": present,
+            "device": "/dev/rtc0" if present else "",
+            "chip_name": chip_name or ("PCF85063" if has_pcf else ""),
+            "rtc_time": rtc_time_iso,
+            "drift_seconds": drift_seconds,
+            "battery_ok": battery_ok,
+        }
+
+    def get_time_and_identity(self) -> dict[str, Any]:
+        profile = self._detect_board_profile()
+        now_utc = datetime.now(timezone.utc)
+        if self.mode == "mock":
+            is_edgeai = profile["board_family"] == "edgeai"
+            hostname = self._mock_hostname or ("iriv-edgeai-01" if is_edgeai else "iriv-picontrol-01")
+            rtc_present = bool(profile["capabilities"].get("has_rtc_pcf85063", False)) or True
+            rtc_ts = datetime.fromtimestamp(now_utc.timestamp() + self._mock_rtc_drift_seconds, tz=timezone.utc)
+            return {
+                "hostname": hostname,
+                "timezone": self._mock_timezone,
+                "ntp_enabled": self._mock_ntp_enabled,
+                "ntp_synchronized": self._mock_ntp_enabled,
+                "system_time_utc": now_utc.isoformat(),
+                "rtc": {
+                    "present": rtc_present,
+                    "device": "/dev/rtc0 (SIMULATOR)" if rtc_present else "",
+                    "chip_name": "rtc-pcf85063",
+                    "rtc_time": rtc_ts.isoformat() if rtc_present else None,
+                    "drift_seconds": self._mock_rtc_drift_seconds if rtc_present else None,
+                    "battery_ok": self._mock_rtc_battery_ok if rtc_present else None,
+                },
+            }
+
+        tz_name = "UTC"
+        ntp_enabled = False
+        ntp_synced = False
+        timedatectl = shutil.which("timedatectl")
+        if timedatectl:
+            try:
+                proc = subprocess.run(
+                    [timedatectl, "show", "-p", "Timezone", "-p", "NTP", "-p", "NTPSynchronized"],
+                    capture_output=True,
+                    text=True,
+                    timeout=3,
+                )
+                if proc.returncode == 0:
+                    for line in proc.stdout.splitlines():
+                        if "=" not in line:
+                            continue
+                        k, v = line.split("=", 1)
+                        k = k.strip()
+                        v = v.strip()
+                        if k == "Timezone" and v:
+                            tz_name = v
+                        elif k == "NTP":
+                            ntp_enabled = v.lower() == "yes"
+                        elif k == "NTPSynchronized":
+                            ntp_synced = v.lower() == "yes"
+            except Exception:
+                pass
+        else:
+            tz_file = Path("/etc/timezone")
+            if tz_file.is_file():
+                try:
+                    tz_name = tz_file.read_text(encoding="utf-8").strip() or "UTC"
+                except Exception:
+                    pass
+
+        return {
+            "hostname": socket.gethostname(),
+            "timezone": tz_name,
+            "ntp_enabled": ntp_enabled,
+            "ntp_synchronized": ntp_synced,
+            "system_time_utc": now_utc.isoformat(),
+            "rtc": self._read_rtc_status_linux(),
+        }
+
+    def set_hostname(self, new_hostname: str) -> dict[str, Any]:
+        target = new_hostname.strip()
+        if self.mode == "mock":
+            self._mock_hostname = target
+            return {
+                "ok": True,
+                "message": f"[MOCK] Hostname updated to '{target}'",
+                "data": self.get_time_and_identity(),
+            }
+
+        old_hostname = socket.gethostname()
+        hostnamectl = shutil.which("hostnamectl")
+        try:
+            if hostnamectl:
+                proc = subprocess.run(
+                    [hostnamectl, "set-hostname", target],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                )
+                if proc.returncode != 0:
+                    return {
+                        "ok": False,
+                        "message": f"hostnamectl failed: {(proc.stderr or proc.stdout).strip()}",
+                        "data": self.get_time_and_identity(),
+                    }
+            else:
+                Path("/etc/hostname").write_text(target + "\n", encoding="utf-8")
+                subprocess.run(["hostname", target], capture_output=True, timeout=3)
+
+            # Safely update 127.0.1.1 entry in /etc/hosts so sudo/local resolution never stalls
+            hosts_path = Path("/etc/hosts")
+            if hosts_path.is_file():
+                lines = hosts_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+                replaced = False
+                new_lines: list[str] = []
+                for line in lines:
+                    stripped = line.strip()
+                    if stripped.startswith("127.0.1.1"):
+                        new_lines.append(f"127.0.1.1\t{target}")
+                        replaced = True
+                    elif old_hostname and stripped.endswith(f"\t{old_hostname}") and stripped.startswith("127."):
+                        new_lines.append(line.replace(old_hostname, target))
+                        replaced = True
+                    else:
+                        new_lines.append(line)
+                if not replaced:
+                    new_lines.append(f"127.0.1.1\t{target}")
+                hosts_path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+        except Exception as exc:
+            return {
+                "ok": False,
+                "message": f"Failed to update hostname: {exc}",
+                "data": self.get_time_and_identity(),
+            }
+
+        return {
+            "ok": True,
+            "message": f"Hostname updated to '{target}'",
+            "data": self.get_time_and_identity(),
+        }
+
+    def set_time_config(
+        self,
+        *,
+        timezone_name: str,
+        ntp_enabled: bool,
+        manual_time_iso: str | None = None,
+    ) -> dict[str, Any]:
+        if self.mode == "mock":
+            self._mock_timezone = timezone_name
+            self._mock_ntp_enabled = bool(ntp_enabled)
+            return {
+                "ok": True,
+                "message": f"[MOCK] Timezone set to {timezone_name} (NTP={'ON' if ntp_enabled else 'OFF'})",
+                "data": self.get_time_and_identity(),
+            }
+
+        timedatectl = shutil.which("timedatectl")
+        if not timedatectl:
+            return {
+                "ok": False,
+                "message": "timedatectl is not available on this host",
+                "data": self.get_time_and_identity(),
+            }
+
+        try:
+            p1 = subprocess.run([timedatectl, "set-timezone", timezone_name], capture_output=True, text=True, timeout=5)
+            if p1.returncode != 0:
+                return {
+                    "ok": False,
+                    "message": f"Invalid timezone '{timezone_name}': {(p1.stderr or p1.stdout).strip()}",
+                    "data": self.get_time_and_identity(),
+                }
+            p2 = subprocess.run(
+                [timedatectl, "set-ntp", "true" if ntp_enabled else "false"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if p2.returncode != 0:
+                return {
+                    "ok": False,
+                    "message": f"Failed to configure NTP: {(p2.stderr or p2.stdout).strip()}",
+                    "data": self.get_time_and_identity(),
+                }
+            if not ntp_enabled and manual_time_iso:
+                # Parse ISO string and format cleanly for timedatectl set-time "YYYY-MM-DD HH:MM:SS"
+                dt = datetime.fromisoformat(manual_time_iso.replace("Z", "+00:00"))
+                formatted = dt.strftime("%Y-%m-%d %H:%M:%S")
+                p3 = subprocess.run([timedatectl, "set-time", formatted], capture_output=True, text=True, timeout=5)
+                if p3.returncode != 0:
+                    return {
+                        "ok": False,
+                        "message": f"Failed to set manual time: {(p3.stderr or p3.stdout).strip()}",
+                        "data": self.get_time_and_identity(),
+                    }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "message": f"Time configuration failed: {exc}",
+                "data": self.get_time_and_identity(),
+            }
+
+        return {
+            "ok": True,
+            "message": f"Timezone set to {timezone_name} (NTP={'ON' if ntp_enabled else 'OFF'})",
+            "data": self.get_time_and_identity(),
+        }
+
+    def sync_rtc(self, direction: str = "system_to_rtc") -> dict[str, Any]:
+        if self.mode == "mock":
+            self._mock_rtc_drift_seconds = 0.0
+            self._mock_rtc_battery_ok = True
+            label = "System → RTC" if direction == "system_to_rtc" else "RTC → System"
+            return {
+                "ok": True,
+                "message": f"[MOCK] Hardware RTC synchronized ({label})",
+                "data": self.get_time_and_identity(),
+            }
+
+        hwclock = shutil.which("hwclock")
+        if not hwclock:
+            return {
+                "ok": False,
+                "message": "hwclock utility not installed",
+                "data": self.get_time_and_identity(),
+            }
+
+        flag = "--systohc" if direction == "system_to_rtc" else "--hctosys"
+        try:
+            proc = subprocess.run([hwclock, flag, "--utc"], capture_output=True, text=True, timeout=5)
+            if proc.returncode != 0:
+                return {
+                    "ok": False,
+                    "message": f"hwclock {flag} failed: {(proc.stderr or proc.stdout).strip()}",
+                    "data": self.get_time_and_identity(),
+                }
+        except Exception as exc:
+            return {
+                "ok": False,
+                "message": f"RTC sync error: {exc}",
+                "data": self.get_time_and_identity(),
+            }
+
+        label = "System → Hardware RTC" if direction == "system_to_rtc" else "Hardware RTC → System"
+        return {
+            "ok": True,
+            "message": f"Synchronized {label} successfully",
+            "data": self.get_time_and_identity(),
         }

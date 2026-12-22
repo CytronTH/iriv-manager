@@ -18,6 +18,8 @@ import {
   Power,
   DownloadCloud,
   Monitor,
+  BellRing,
+  ScrollText,
 } from "lucide-react";
 import { useI18n } from "../i18n";
 import type { RemoteStatus, UpdaterStatus, UserInfo } from "../api/client";
@@ -25,6 +27,7 @@ import type { RemoteStatus, UpdaterStatus, UserInfo } from "../api/client";
 export type PageId =
   | "overview"
   | "oled"
+  | "notifications"
   | "dashboard"
   | "sim"
   | "network"
@@ -32,6 +35,7 @@ export type PageId =
   | "console"
   | "remote"
   | "terminal"
+  | "services"
   | "settings";
 
 interface LayoutProps {
@@ -70,6 +74,7 @@ export const Layout: React.FC<LayoutProps> = ({
       items: [
         { id: "overview", label: t("navOverview"), icon: Server },
         { id: "oled", label: t("navOled"), icon: Monitor },
+        { id: "notifications", label: t("navNotifications"), icon: BellRing },
       ],
     },
     {
@@ -91,7 +96,10 @@ export const Layout: React.FC<LayoutProps> = ({
     },
     {
       title: t("groupSystem"),
-      items: [{ id: "settings", label: t("navSettings"), icon: Settings }],
+      items: [
+        { id: "services", label: t("navServices"), icon: ScrollText },
+        { id: "settings", label: t("navSettings"), icon: Settings },
+      ],
     },
   ];
 

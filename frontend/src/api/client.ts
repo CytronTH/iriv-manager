@@ -956,6 +956,144 @@ export const api = {
     request<{ ok: boolean; message: string; data: { alarm: ActiveAlarm } }>(`/api/oled/alarms/rules/${ruleId}/test`, {
       method: "POST",
     }),
+
+  // v1.2 System Identity, Timezone & Hardware RTC
+  getTimeIdentity: () => request<TimeIdentityInfo>("/api/system/time-identity"),
+  getTimezones: () => request<{ timezones: string[] }>("/api/system/timezones"),
+  updateHostname: (hostname: string) =>
+    request<{ ok: boolean; message: string; data: TimeIdentityInfo }>("/api/system/hostname", {
+      method: "PUT",
+      body: JSON.stringify({ hostname }),
+    }),
+  updateTimeConfig: (payload: { timezone: string; ntp_enabled: boolean; manual_time_iso?: string | null }) =>
+    request<{ ok: boolean; message: string; data: TimeIdentityInfo }>("/api/system/time", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  syncHardwareRtc: (direction: "system_to_rtc" | "rtc_to_system") =>
+    request<{ ok: boolean; message: string; data: TimeIdentityInfo }>("/api/system/rtc/sync", {
+      method: "POST",
+      body: JSON.stringify({ direction }),
+    }),
+
+  // v1.2 Config Backup, Restore & Clone Profile
+  exportBackup: (payload: { mode: "clone" | "full_encrypted"; passphrase?: string; include_sections?: string[] }) =>
+    request<{ ok: boolean; bundle: Record<string, unknown> }>("/api/backup/export", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  previewBackupRestore: (bundle: Record<string, unknown>, passphrase = "") =>
+    request<BackupPreviewResult>("/api/backup/preview", {
+      method: "POST",
+      body: JSON.stringify({ bundle, passphrase }),
+    }),
+  applyBackupRestore: (bundle: Record<string, unknown>, passphrase = "", sections?: string[]) =>
+    request<{ ok: boolean; message: string; data: { applied_sections: string[]; pre_restore_snapshot: string } }>(
+      "/api/backup/restore",
+      {
+        method: "POST",
+        body: JSON.stringify({ bundle, passphrase, sections }),
+      }
+    ),
+
+  // v1.2 Telemetry History & Monthly SIM Data Quota
+  getTelemetryHistory: (range: "24h" | "7d" | "30d" = "24h") =>
+    request<TelemetryHistoryResponse>(`/api/telemetry/history?range=${range}`),
+  getSimQuota: () => request<SimQuotaStatus>("/api/telemetry/quota"),
+  updateSimQuota: (payload: {
+    enabled: boolean;
+    quota_enabled: boolean;
+    quota_gb: number;
+    reset_day: number;
+    warn_percent: number;
+    crit_percent: number;
+  }) =>
+    request<{ ok: boolean; message: string; data: SimQuotaStatus }>("/api/telemetry/quota", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  resetSimQuota: () =>
+    request<{ ok: boolean; message: string; data: SimQuotaStatus }>("/api/telemetry/quota/reset", {
+      method: "POST",
+    }),
+
+  // v1.2 Unified Notifications & 4G SMS
+  listNotificationChannels: () => request<{ channels: NotificationChannel[] }>("/api/notifications/channels"),
+  createNotificationChannel: (payload: Omit<NotificationChannel, "id" | "created_at" | "updated_at">) =>
+    request<{ ok: boolean; channel: NotificationChannel }>("/api/notifications/channels", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  updateNotificationChannel: (
+    id: number,
+    payload: Partial<Omit<NotificationChannel, "id" | "created_at" | "updated_at">>
+  ) =>
+    request<{ ok: boolean; channel: NotificationChannel }>(`/api/notifications/channels/${id}`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  deleteNotificationChannel: (id: number) =>
+    request<{ ok: boolean; message: string }>(`/api/notifications/channels/${id}`, { method: "DELETE" }),
+  testNotificationChannel: (id: number) =>
+    request<{ ok: boolean; message: string }>(`/api/notifications/channels/${id}/test`, { method: "POST" }),
+  listNotificationQueue: (status = "all", limit = 100) =>
+    request<{ items: NotificationQueueItem[] }>(`/api/notifications/queue?status=${encodeURIComponent(status)}&limit=${limit}`),
+  retryNotificationQueue: () =>
+    request<{ ok: boolean; message: string }>("/api/notifications/queue/retry", { method: "POST" }),
+  getSmsConfig: () => request<{ config: SmsRemoteConfig; mode: "hardware" | "mock" }>("/api/notifications/sms/config"),
+  updateSmsConfig: (payload: SmsRemoteConfig) =>
+    request<{ ok: boolean; message: string; data: { config: SmsRemoteConfig } }>("/api/notifications/sms/config", {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  listSmsMessages: (limit = 100) => request<{ messages: SmsMessageItem[] }>(`/api/notifications/sms/messages?limit=${limit}`),
+  sendSms: (phone: string, message: string) =>
+    request<{ ok: boolean; message: string }>("/api/notifications/sms/send", {
+      method: "POST",
+      body: JSON.stringify({ phone, message }),
+    }),
+  simulateInboundSms: (phone: string, message: string) =>
+    request<{ ok: boolean; message: string; data: { results: { command: string; reply: string }[] } }>(
+      "/api/notifications/sms/simulate-inbound",
+      {
+        method: "POST",
+        body: JSON.stringify({ phone, message }),
+      }
+    ),
+
+  // v1.2 Systemd Services, Live System Logs & Docker
+  listSystemdUnits: () => request<{ units: SystemdUnitInfo[]; pinned_units: string[] }>("/api/services/units"),
+  pinSystemdUnit: (unit: string) =>
+    request<{ ok: boolean; message: string; data: { pinned_units: string[] } }>("/api/services/units/pin", {
+      method: "POST",
+      body: JSON.stringify({ unit }),
+    }),
+  unpinSystemdUnit: (unit: string) =>
+    request<{ ok: boolean; message: string }>(`/api/services/units/pin/${encodeURIComponent(unit)}`, {
+      method: "DELETE",
+    }),
+  controlSystemdUnit: (unit: string, action: "start" | "stop" | "restart" | "enable" | "disable") =>
+    request<{ ok: boolean; message: string }>(`/api/services/units/${encodeURIComponent(unit)}/${action}`, {
+      method: "POST",
+    }),
+  getSystemLogs: (params?: { unit?: string; priority?: string; lines?: number; search?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.unit) qs.set("unit", params.unit);
+    if (params?.priority) qs.set("priority", params.priority);
+    if (params?.lines) qs.set("lines", String(params.lines));
+    if (params?.search) qs.set("search", params.search);
+    return request<{ entries: JournalLogEntry[]; count: number }>(`/api/services/logs?${qs.toString()}`);
+  },
+  getDockerOverview: () => request<DockerOverview>("/api/services/docker"),
+  controlDockerContainer: (containerId: string, action: "start" | "stop" | "restart") =>
+    request<{ ok: boolean; message: string }>(
+      `/api/services/docker/${encodeURIComponent(containerId)}/${action}`,
+      { method: "POST" }
+    ),
+  getDockerContainerLogs: (containerId: string, tail = 200) =>
+    request<{ ok: boolean; container_id: string; name?: string; logs: string }>(
+      `/api/services/docker/${encodeURIComponent(containerId)}/logs?tail=${tail}`
+    ),
 };
 
 export type OledPageId =
@@ -1096,7 +1234,8 @@ export type AlarmMetricName =
   | "cellular_connected"
   | "cellular_rsrp"
   | "watchdog_failures"
-  | "eth0_up";
+  | "eth0_up"
+  | "sim_data_used_percent";
 
 export type AlarmOperatorName = ">" | ">=" | "<" | "<=" | "==" | "!=";
 
@@ -1116,6 +1255,7 @@ export interface AlarmRule {
   oled_ttl_seconds: number;
   buzzer_pattern: BuzzerPatternName;
   buzzer_repeat_interval: number;
+  notify_channel_ids?: number[];
   created_at: string;
   updated_at: string;
 }
@@ -1252,4 +1392,180 @@ export interface OledStatus {
   nodered: OledNodeRedStatus;
   config: OledConfig;
   preview_data_url: string;
+}
+
+// ── v1.2 Types ────────────────────────────────────────────────────────────────
+export interface RtcStatusInfo {
+  present: boolean;
+  device: string;
+  chip_name: string;
+  rtc_time: string | null;
+  drift_seconds: number | null;
+  battery_ok: boolean | null;
+}
+
+export interface TimeIdentityInfo {
+  hostname: string;
+  timezone: string;
+  ntp_enabled: boolean;
+  ntp_synchronized: boolean;
+  system_time_utc: string;
+  rtc: RtcStatusInfo;
+}
+
+export interface BackupPreviewResult {
+  ok: boolean;
+  mode: "clone" | "full_encrypted";
+  encrypted: boolean;
+  app_version: string;
+  exported_at: string;
+  source_board: {
+    board_sku?: string;
+    board_family?: string;
+    hostname?: string;
+  };
+  available_sections: string[];
+  summary: Record<string, Record<string, unknown>>;
+  warnings: string[];
+}
+
+export interface TelemetrySample {
+  resolution: string;
+  ts_epoch: number;
+  cpu_pct: number | null;
+  mem_pct: number | null;
+  disk_pct: number | null;
+  temp_c: number | null;
+  rsrp: number | null;
+  sinr: number | null;
+  cellular_up: boolean;
+  wan_up: boolean;
+  cell_rx_bytes: number;
+  cell_tx_bytes: number;
+}
+
+export interface TelemetryHistoryResponse {
+  range: "24h" | "7d" | "30d";
+  resolution: string;
+  summary: {
+    count: number;
+    avg_cpu_pct: number | null;
+    max_temp_c: number | null;
+    avg_rsrp: number | null;
+    cellular_uptime_pct: number | null;
+    wan_uptime_pct: number | null;
+  };
+  samples: TelemetrySample[];
+}
+
+export interface SimQuotaStatus {
+  config: {
+    enabled: boolean;
+    sample_interval_seconds: number;
+    quota_enabled: boolean;
+    quota_gb: number;
+    reset_day: number;
+    warn_percent: number;
+    crit_percent: number;
+  };
+  billing_cycle: string;
+  rx_bytes: number;
+  tx_bytes: number;
+  total_bytes: number;
+  used_gb: number;
+  quota_gb: number;
+  used_percent: number;
+  status: "ok" | "warning" | "critical" | "disabled";
+  updated_at: string | null;
+}
+
+export type NotificationChannelType = "telegram" | "line" | "webhook" | "mqtt" | "smtp" | "sms";
+
+export interface NotificationChannel {
+  id: number;
+  name: string;
+  channel_type: NotificationChannelType;
+  enabled: boolean;
+  config: Record<string, unknown>;
+  events: string[];
+  min_severity: "info" | "warning" | "critical";
+  created_at: string;
+  updated_at: string;
+}
+
+export interface NotificationQueueItem {
+  id: number;
+  channel_id: number;
+  channel_name: string;
+  channel_type: string;
+  event_type: string;
+  severity: string;
+  title: string;
+  message: string;
+  status: "pending" | "sent" | "failed" | "dead";
+  attempts: number;
+  max_attempts: number;
+  next_retry_at: string | null;
+  last_error: string;
+  created_at: string;
+  sent_at: string | null;
+}
+
+export interface SmsRemoteConfig {
+  enabled: boolean;
+  whitelist: string[];
+  pin: string;
+  allow_status: boolean;
+  allow_reboot: boolean;
+  allow_4g_reset: boolean;
+  allow_tunnel: boolean;
+  poll_interval_seconds: number;
+}
+
+export interface SmsMessageItem {
+  id: number;
+  direction: "in" | "out";
+  phone: string;
+  body: string;
+  status: string;
+  command_executed: string;
+  created_at: string;
+}
+
+export interface SystemdUnitInfo {
+  unit: string;
+  description: string;
+  installed: boolean;
+  active_state: string;
+  sub_state: string;
+  enabled: boolean;
+  pid: number | null;
+  memory_mb: number | null;
+  protected: boolean;
+  pinned: boolean;
+}
+
+export interface JournalLogEntry {
+  timestamp: string;
+  unit: string;
+  priority: string;
+  pid: number | null;
+  message: string;
+}
+
+export interface DockerContainerInfo {
+  id: string;
+  name: string;
+  image: string;
+  state: string;
+  status: string;
+  cpu_percent: string;
+  mem_usage: string;
+  ports: string;
+}
+
+export interface DockerOverview {
+  available: boolean;
+  version: string;
+  containers: DockerContainerInfo[];
 }

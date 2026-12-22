@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/CytronTH/iriv-manager/releases"><img src="https://img.shields.io/badge/Version-v1.1.0-10b981?style=for-the-badge" alt="Version v1.1.0" /></a>
+  <a href="https://github.com/CytronTH/iriv-manager/releases"><img src="https://img.shields.io/badge/Version-v1.2.0-10b981?style=for-the-badge" alt="Version v1.2.0" /></a>
   <a href="#supported-cytron-iriv-hardware"><img src="https://img.shields.io/badge/Hardware-IRIV%20PiControl%20%7C%20EdgeAI-0f172a?style=for-the-badge" alt="Supported Cytron IRIV Hardware" /></a>
   <a href="#installation-on-cytron-iriv-raspberry-pi-os"><img src="https://img.shields.io/badge/OS-Raspberry%20Pi%20OS%20(11%2F12%2F13)-c51a4a?style=for-the-badge&logo=raspberrypi&logoColor=white" alt="Raspberry Pi OS" /></a>
   <a href="#system-architecture"><img src="https://img.shields.io/badge/Stack-FastAPI%20%2B%20React%20%2B%20SQLite-0284c7?style=for-the-badge" alt="FastAPI + React + SQLite" /></a>
@@ -165,6 +165,24 @@
   - Background update checks with a top notification banner, plus optional **Scheduled Auto-Install** restricted to a configurable Maintenance Window (e.g., `03:00`).
 - **Safety & Auto-Rollback**:
   - Executes updates in an isolated cgroup via `systemd-run` (`deploy/update.sh`), automatically backs up the application and SQLite database before upgrading, verifies `/api/health` after restart, and **automatically rolls back** on failure (manual one-click rollback is also available in Settings).
+
+---
+
+### 7. Operational Essentials & External Alerting (New in v1.2.0)
+> Endpoints: `/api/notifications/*`, `/api/telemetry/*`, `/api/backup/*`, `/api/services/*`, `/api/system/time-identity`
+
+- **Unified Notification Engine & 4G SMS Remote Commands**:
+  - Routes Alarm Rules and Watchdog events to **Telegram Bot**, **LINE Messaging API**, **Generic Webhook** (Discord/Slack/Teams/n8n/SCADA), **MQTT**, **SMTP Email**, and **4G SMS** (supports both GSM ASCII and Thai UCS2 Unicode) with a persistent SQLite **Offline Retry Queue** that flushes automatically when connectivity recovers.
+  - Whitelisted **4G SMS Remote Commands** (with optional PIN) let field engineers query `STATUS` or trigger `REBOOT`, `4G RESET`, and `TUNNEL START/STOP` even when IP/WAN is down.
+- **Telemetry History Charts & Monthly SIM Data Quota**:
+  - Bounded SQLite ring buffer (`24h` / `7d` / `30d`) with interactive zero-CDN SVG trend charts (CPU, RAM, SoC Temp, 4G RSRP/SINR, WAN Uptime) and Monthly SIM Data Quota tracking integrated into `AlarmManager` (`sim_data_used_percent`).
+- **System Identity, Timezone / NTP & Hardware RTC (`PCF85063`)**:
+  - Configure board Hostname, Timezone, NTP Auto-Sync, and PiControl Hardware RTC drift/battery status + 1-click System ↔ RTC sync.
+- **Config Backup / Restore & Clone Profile**:
+  - Export **Clone Profiles** (sanitizes secrets and omits Hostname/Static IP/OLED API Key for safe multi-board rollouts) or **Full Encrypted Backups** (`AES-256-GCM` + `scrypt`) with Dry-Run Diff Preview and automatic pre-restore snapshots.
+- **Service Manager, Live System Logs (`journalctl`) & Lightweight Docker Manager**:
+  - Manage curated and user-pinned `systemd` units, stream/filter/download `journalctl` logs, and inspect/control Docker containers automatically when Docker is installed.
+  - See [docs/ROADMAP.md](docs/ROADMAP.md) for upcoming **v1.3** (Hardware Commissioning) and **v2.0** (OT VPN & Fleet Agent) milestones.
 
 ---
 

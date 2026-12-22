@@ -54,10 +54,12 @@ class AlarmManager:
         db: Database,
         buzzer: BuzzerController,
         on_oled_wake: Callable[[], Awaitable[None]] | None = None,
+        on_alarm_triggered: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
     ) -> None:
         self.db = db
         self.buzzer = buzzer
         self._on_oled_wake = on_oled_wake
+        self._on_alarm_triggered = on_alarm_triggered
 
         self._active_alarms: dict[str, dict[str, Any]] = {}
         self._condition_since: dict[int, float] = {}
@@ -210,6 +212,8 @@ class AlarmManager:
             "ttl_seconds": ttl,
             "expires_at": (now + ttl) if ttl > 0 else None,
             "acknowledged": False,
+            "notify_channel_ids": list(rule.get("notify_channel_ids") or []),
+            "is_test": is_test,
         }
         self._active_alarms[alarm_key] = alarm
         if not is_test:
@@ -219,6 +223,11 @@ class AlarmManager:
             await self.buzzer.play_pattern(pat)
         if alarm["show_on_oled"] and self._on_oled_wake is not None:
             await self._on_oled_wake()
+        if self._on_alarm_triggered is not None:
+            try:
+                await self._on_alarm_triggered(dict(alarm))
+            except Exception:
+                pass
 
         level = "ERROR" if alarm["severity"] == "critical" else "WARN"
         self.db.add_log(
@@ -281,6 +290,11 @@ class AlarmManager:
             await self.buzzer.play_pattern(alarm["buzzer_pattern"])
         if alarm["show_on_oled"] and self._on_oled_wake is not None:
             await self._on_oled_wake()
+        if self._on_alarm_triggered is not None:
+            try:
+                await self._on_alarm_triggered({**alarm, "notify_channel_ids": [], "is_test": False})
+            except Exception:
+                pass
 
         level = "ERROR" if alarm["severity"] == "critical" else "WARN"
         self.db.add_log(

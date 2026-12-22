@@ -498,3 +498,33 @@ class ModemService:
 
         self.db.add_log("INFO", "MODEM", "Updated hardware simulator state", changes)
         return self.transport.get_simulator_state()
+
+    # ── 4G SMS Operations (Shared Serial Lock) ────────────────────────────
+    async def send_sms(self, phone: str, body: str) -> dict[str, Any]:
+        await self.ensure_driver_detected()
+        resp = await self.driver.send_sms(phone, body)
+        self.db.add_sms_message(
+            direction="out",
+            phone=phone.strip(),
+            body=body,
+            status="sent" if resp.ok else "failed",
+        )
+        return {
+            "ok": resp.ok,
+            "message": "SMS sent" if resp.ok else (resp.error or "SMS send failed"),
+            "raw": resp.raw,
+        }
+
+    async def list_modem_sms(self) -> list[dict[str, Any]]:
+        await self.ensure_driver_detected()
+        return await self.driver.list_sms()
+
+    async def delete_modem_sms(self, index: int) -> bool:
+        await self.ensure_driver_detected()
+        resp = await self.driver.delete_sms(index)
+        return resp.ok
+
+    def inject_mock_inbound_sms(self, phone: str, body: str) -> dict[str, Any]:
+        if self.mode != "mock" or not isinstance(self.transport, MockATTransport):
+            raise RuntimeError("Simulated inbound SMS is only available in mock mode")
+        return self.transport.inject_inbound_sms(phone, body)

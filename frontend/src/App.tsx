@@ -6,9 +6,11 @@ import { ConsolePage } from "./pages/ConsolePage";
 import { DashboardPage } from "./pages/DashboardPage";
 import { LoginPage } from "./pages/LoginPage";
 import { NetworkPage } from "./pages/NetworkPage";
+import { NotificationsPage } from "./pages/NotificationsPage";
 import { OledPage } from "./pages/OledPage";
 import { OverviewPage } from "./pages/OverviewPage";
 import { RemoteSupportPage } from "./pages/RemoteSupportPage";
+import { ServicesLogsPage } from "./pages/ServicesLogsPage";
 import { SettingsPage } from "./pages/SettingsPage";
 import { SimApnPage } from "./pages/SimApnPage";
 import { WatchdogPage } from "./pages/WatchdogPage";
@@ -139,7 +141,8 @@ export default function App() {
       >
         {page === "overview" && <OverviewPage user={user} onNavigate={setPage} notify={notify} />}
         {page === "oled" && <OledPage user={user} notify={notify} />}
-        {page === "dashboard" && <DashboardPage onNavigate={setPage} notify={notify} />}
+        {page === "notifications" && <NotificationsPage user={user} notify={notify} />}
+        {page === "dashboard" && <DashboardPage user={user} onNavigate={setPage} notify={notify} />}
         {page === "sim" && <SimApnPage notify={notify} />}
         {page === "network" && <NetworkPage notify={notify} />}
         {page === "watchdog" && <WatchdogPage notify={notify} />}
@@ -153,6 +156,7 @@ export default function App() {
           />
         )}
         {page === "terminal" && <WebTerminalPage notify={notify} />}
+        {page === "services" && <ServicesLogsPage user={user} notify={notify} />}
         {page === "settings" && (
           <SettingsPage
             user={user}

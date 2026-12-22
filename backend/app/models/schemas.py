@@ -630,6 +630,7 @@ AlarmMetricName = Literal[
     "cellular_rsrp",
     "watchdog_failures",
     "eth0_up",
+    "sim_data_used_percent",
 ]
 
 AlarmOperatorName = Literal[">", ">=", "<", "<=", "==", "!="]
@@ -675,6 +676,7 @@ class AlarmRuleCreate(BaseModel):
     oled_ttl_seconds: int = Field(default=0, ge=0, le=3600)
     buzzer_pattern: BuzzerPatternName = "alarm"
     buzzer_repeat_interval: int = Field(default=0, ge=0, le=3600)
+    notify_channel_ids: list[int] = Field(default_factory=list, max_length=32)
 
 
 class AlarmRuleUpdate(BaseModel):
@@ -692,6 +694,7 @@ class AlarmRuleUpdate(BaseModel):
     oled_ttl_seconds: int | None = Field(default=None, ge=0, le=3600)
     buzzer_pattern: BuzzerPatternName | None = None
     buzzer_repeat_interval: int | None = Field(default=None, ge=0, le=3600)
+    notify_channel_ids: list[int] | None = Field(default=None, max_length=32)
 
 
 class AlarmTriggerRequest(BaseModel):
@@ -721,3 +724,105 @@ class GenericActionResponse(BaseModel):
     ok: bool
     message: str
     data: dict[str, Any] = Field(default_factory=dict)
+
+
+# ── System Identity, Timezone & Hardware RTC (v1.2) ───────────────────────────
+_HOSTNAME_RE = re.compile(r"^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$")
+
+
+class HostnameUpdateRequest(BaseModel):
+    hostname: str = Field(min_length=1, max_length=63)
+
+    @field_validator("hostname")
+    @classmethod
+    def validate_rfc1123(cls, v: str) -> str:
+        s = v.strip()
+        if not _HOSTNAME_RE.match(s):
+            raise ValueError("Hostname must match RFC-1123 (letters, digits, hyphens; cannot start or end with hyphen)")
+        return s
+
+
+class TimeConfigUpdateRequest(BaseModel):
+    timezone: str = Field(min_length=2, max_length=64, pattern=r"^[A-Za-z0-9_/+.-]+$")
+    ntp_enabled: bool = True
+    manual_time_iso: str | None = Field(default=None, max_length=40)
+
+
+class RtcSyncRequest(BaseModel):
+    direction: Literal["system_to_rtc", "rtc_to_system"] = "system_to_rtc"
+
+
+# ── Config Backup / Restore / Clone (v1.2) ────────────────────────────────────
+class BackupExportRequest(BaseModel):
+    mode: Literal["clone", "full_encrypted"] = "clone"
+    passphrase: str = Field(default="", max_length=256)
+    include_sections: list[str] | None = None
+
+
+class BackupPreviewRequest(BaseModel):
+    bundle: dict[str, Any]
+    passphrase: str = Field(default="", max_length=256)
+
+
+class BackupRestoreRequest(BaseModel):
+    bundle: dict[str, Any]
+    passphrase: str = Field(default="", max_length=256)
+    sections: list[str] | None = None
+
+
+# ── Telemetry History & SIM Data Quota (v1.2) ─────────────────────────────────
+class TelemetryQuotaUpdate(BaseModel):
+    enabled: bool = True
+    quota_enabled: bool = False
+    quota_gb: float = Field(default=20.0, ge=0.1, le=10000.0)
+    reset_day: int = Field(default=1, ge=1, le=28)
+    warn_percent: int = Field(default=80, ge=10, le=99)
+    crit_percent: int = Field(default=95, ge=20, le=100)
+
+
+# ── Unified Notifications & 4G SMS (v1.2) ─────────────────────────────────────
+NotificationChannelType = Literal["telegram", "line", "webhook", "mqtt", "smtp", "sms"]
+
+
+class NotificationChannelCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    channel_type: NotificationChannelType
+    enabled: bool = True
+    config: dict[str, Any] = Field(default_factory=dict)
+    events: list[str] = Field(default_factory=lambda: ["alarm", "watchdog"], max_length=12)
+    min_severity: Literal["info", "warning", "critical"] = "warning"
+
+
+class NotificationChannelUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    channel_type: NotificationChannelType | None = None
+    enabled: bool | None = None
+    config: dict[str, Any] | None = None
+    events: list[str] | None = Field(default=None, max_length=12)
+    min_severity: Literal["info", "warning", "critical"] | None = None
+
+
+class SmsRemoteConfigUpdate(BaseModel):
+    enabled: bool = False
+    whitelist: list[str] = Field(default_factory=list, max_length=20)
+    pin: str = Field(default="", max_length=16)
+    allow_status: bool = True
+    allow_reboot: bool = True
+    allow_4g_reset: bool = True
+    allow_tunnel: bool = True
+    poll_interval_seconds: int = Field(default=20, ge=10, le=300)
+
+
+class SmsSendRequest(BaseModel):
+    phone: str = Field(min_length=3, max_length=32, pattern=r"^\+?[0-9\s\-]{3,32}$")
+    message: str = Field(min_length=1, max_length=500)
+
+
+class SmsSimulateInboundRequest(BaseModel):
+    phone: str = Field(min_length=3, max_length=32)
+    message: str = Field(min_length=1, max_length=300)
+
+
+# ── Service Manager & Docker (v1.2) ───────────────────────────────────────────
+class ServicePinRequest(BaseModel):
+    unit: str = Field(min_length=2, max_length=96, pattern=r"^[a-zA-Z0-9@_.-]+$")

@@ -74,12 +74,12 @@ def test_updater_check_apply_and_rollback_mock_lifecycle(tmp_path: Path) -> None
         assert data["updater_ready"] is True
         assert data["job"]["state"] == "idle"
 
-        # Check for updates (mock mode returns simulated 1.2.0)
+        # Check for updates (mock mode returns simulated 1.3.0)
         chk = client.post("/api/updater/check")
         assert chk.status_code == 200
         cdata = chk.json()
         assert cdata["update_available"] is True
-        assert cdata["latest"]["version"] == "1.2.0"
+        assert cdata["latest"]["version"] == "1.3.0"
 
         # Apply update
         applied = client.post("/api/updater/apply", json={"force": False})
@@ -95,7 +95,7 @@ def test_updater_check_apply_and_rollback_mock_lifecycle(tmp_path: Path) -> None
             time.sleep(0.03)
 
         assert final_status["job"]["state"] == "succeeded"
-        assert final_status["current"]["version"] == "1.2.0"
+        assert final_status["current"]["version"] == "1.3.0"
         assert final_status["update_available"] is False
         assert len(final_status["backups"]) >= 1
         latest_backup_id = final_status["backups"][0]["id"]

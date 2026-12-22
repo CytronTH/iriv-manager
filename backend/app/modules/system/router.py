@@ -8,7 +8,13 @@ from typing import Any
 from fastapi import APIRouter, Depends
 
 from app.api.deps import AppContainer, get_container, get_current_user, require_admin_user
-from app.models.schemas import GenericActionResponse, HardwareSettingsUpdate
+from app.models.schemas import (
+    GenericActionResponse,
+    HardwareSettingsUpdate,
+    HostnameUpdateRequest,
+    RtcSyncRequest,
+    TimeConfigUpdateRequest,
+)
 from app.version import APP_VERSION
 
 router = APIRouter(prefix="/api/system", tags=["system"])
@@ -203,3 +209,70 @@ async def update_hardware_settings(
     hw = body.model_dump()
     await container.modem.reconfigure_hardware(hw)
     return GenericActionResponse(ok=True, message="Hardware settings updated", data=hw)
+
+
+@router.get("/time-identity")
+async def get_time_and_identity(
+    _: dict[str, Any] = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    return await asyncio.to_thread(container.system.get_time_and_identity)
+
+
+@router.get("/timezones")
+async def get_timezones(
+    _: dict[str, Any] = Depends(get_current_user),
+    container: AppContainer = Depends(get_container),
+) -> dict[str, Any]:
+    zones = await asyncio.to_thread(container.system.list_timezones)
+    return {"timezones": zones}
+
+
+@router.put("/hostname", response_model=GenericActionResponse)
+async def update_hostname(
+    body: HostnameUpdateRequest,
+    user: dict[str, Any] = Depends(require_admin_user),
+    container: AppContainer = Depends(get_container),
+) -> GenericActionResponse:
+    res = await asyncio.to_thread(container.system.set_hostname, body.hostname)
+    container.db.add_log(
+        "INFO" if res["ok"] else "WARN",
+        "SYSTEM",
+        f"Hostname change to '{body.hostname}' by {user['username']}: {res['message']}",
+    )
+    return GenericActionResponse(ok=res["ok"], message=res["message"], data=res["data"])
+
+
+@router.put("/time", response_model=GenericActionResponse)
+async def update_time_config(
+    body: TimeConfigUpdateRequest,
+    user: dict[str, Any] = Depends(require_admin_user),
+    container: AppContainer = Depends(get_container),
+) -> GenericActionResponse:
+    res = await asyncio.to_thread(
+        container.system.set_time_config,
+        timezone_name=body.timezone,
+        ntp_enabled=body.ntp_enabled,
+        manual_time_iso=body.manual_time_iso,
+    )
+    container.db.add_log(
+        "INFO" if res["ok"] else "WARN",
+        "SYSTEM",
+        f"Time/NTP updated (tz={body.timezone}, ntp={body.ntp_enabled}) by {user['username']}",
+    )
+    return GenericActionResponse(ok=res["ok"], message=res["message"], data=res["data"])
+
+
+@router.post("/rtc/sync", response_model=GenericActionResponse)
+async def sync_hardware_rtc(
+    body: RtcSyncRequest,
+    user: dict[str, Any] = Depends(require_admin_user),
+    container: AppContainer = Depends(get_container),
+) -> GenericActionResponse:
+    res = await asyncio.to_thread(container.system.sync_rtc, body.direction)
+    container.db.add_log(
+        "INFO" if res["ok"] else "WARN",
+        "SYSTEM",
+        f"Hardware RTC sync ({body.direction}) by {user['username']}: {res['message']}",
+    )
+    return GenericActionResponse(ok=res["ok"], message=res["message"], data=res["data"])
